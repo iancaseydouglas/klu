@@ -119,9 +119,9 @@ make purge-secrets        # asks for the word "purge"
 `down` matches containers by name and the `io.klu.managed=true` label, the Cluster API node containers by
 their `io.x-k8s.kind.cluster` label, and never runs a prune command.
 
-## First live run: what is most likely to need a fix
+## Troubleshooting
 
-Each item names the command that shows the cause.
+Where a build is most likely to go wrong. Each item names the command that shows the cause.
 
 1. **Reaching child API servers from `klu-mgmt` pods.** Flux talks to `https://<cluster>-lb IP:6443` from
    the kindnet pod network. `kubectl -n fleet describe helmrelease workload-01-cilium`.

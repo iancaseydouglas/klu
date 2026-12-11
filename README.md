@@ -14,15 +14,50 @@ VictoriaMetrics/Grafana hub collects metrics and Hubble flow data from every clu
 The design is in [docs/SPEC.md](docs/SPEC.md); where the build departs from it, the reason is in
 [docs/decisions/](docs/decisions/). Day-two procedures and demos are in [docs/runbook.md](docs/runbook.md).
 
-## Status
-
-**Nothing in this repository has been run against Docker yet.** `make static` is the gate for everything
-that can be checked without it. The live acceptance criteria of each phase are encoded in `bootstrap/verify.sh`; treat every
-claim about runtime behaviour as a hypothesis until `make verify-phaseN` is green on your machine, and
-record what you had to change in `docs/decisions/`. The items most likely to need a fix on a first live run
-are listed at the end of the runbook.
-
 ## Topology
+
+```mermaid
+flowchart TB
+  subgraph host["WSL2 host: Docker bridge 'kind' 10.250.0.0/16, 14 containers, 4 Kubernetes clusters, 9 Kubernetes nodes"]
+    direction TB
+    zot["klu-zot x1<br/>OCI registry and pull-through cache<br/>10.250.128.2:5000"]
+    frr["klu-frr x1<br/>FRR router, AS 65000<br/>10.250.128.3"]
+
+    subgraph mgmt["klu-mgmt (kind): 1 node"]
+      capi["Cluster API<br/>Docker provider"]
+      flux["Flux x1<br/>namespace fleet"]
+      transit["Transit Vault x1<br/>unseal key"]
+    end
+
+    subgraph ss["shared-services: 1 LB container + 1 control plane + 3 workers, AS 65001"]
+      vault["Vault HA x3<br/>Raft, PKI, secrets"]
+      hub["Observability hub<br/>VictoriaMetrics x1, Grafana x1"]
+      ssstack["Cluster stack<br/>Cilium agent x4, operator x1,<br/>clustermesh-apiserver x1, Hubble relay x1,<br/>cert-manager, External Secrets,<br/>vmagent x1, echo x2"]
+    end
+
+    subgraph w1["workload-01: 1 LB container + 1 control plane + 1 worker, AS 65002"]
+      w1stack["Cluster stack<br/>Cilium agent x2, operator x1,<br/>clustermesh-apiserver x1, Hubble relay x1,<br/>cert-manager, External Secrets,<br/>vmagent x1, echo x2"]
+    end
+
+    subgraph w2["workload-02: 1 LB container + 1 control plane + 1 worker, AS 65003"]
+      w2stack["Cluster stack<br/>Cilium agent x2, operator x1,<br/>clustermesh-apiserver x1, Hubble relay x1,<br/>cert-manager, External Secrets,<br/>vmagent x1, echo x2"]
+    end
+  end
+
+  zot -- "fleet artifact, charts, images" --> flux
+  capi -- "creates" --> ss & w1 & w2
+  flux -- "configures via kubeconfig" --> ss & w1 & w2
+  transit -- "auto-unseal" --> vault
+  w1stack & w2stack & ssstack -- "certificates, secrets" --> vault
+  w1stack & w2stack & ssstack -- "metrics" --> hub
+  ss <-. "ClusterMesh" .-> w1
+  w1 <-. "ClusterMesh" .-> w2
+  ss <-. "ClusterMesh" .-> w2
+  frr <-. "BGP, 8 node sessions" .-> ss & w1 & w2
+```
+
+The Nodes column is control plane + workers. Each Cluster API cluster also has one HAProxy load-balancer
+container in front of its API server.
 
 | Cluster | Role | Nodes | Cilium id | Pods | Services | ASN | LB pool (bgp mode) |
 |---|---|---|---|---|---|---|---|
