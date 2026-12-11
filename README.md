@@ -1,60 +1,37 @@
-# klu
 
-klu is a one-command, laptop-sized model of a real multi-cluster Kubernetes platform. A single kind
-"management" cluster runs Cluster API (Docker provider) and one Flux instance, which stamps out three
-Kubernetes clusters (a shared-services cluster and two workload clusters) and then configures all of them
-from OCI artifacts held in a local registry, so nothing depends on GitHub or the internet after the first
-image pull. The clusters are joined with Cilium ClusterMesh for pod-to-pod connectivity and global
-services, and peer over BGP with a router container that advertises service IPs the way a top-of-rack
-switch would. A three-node HashiCorp Vault Raft cluster, auto-unsealed through a Transit engine and
-bootstrapped without manual steps, acts as the PKI and secrets root for the whole fleet: cert-manager and
-External Secrets in every cluster authenticate to it with per-cluster Kubernetes auth, and a
-VictoriaMetrics/Grafana hub collects metrics and Hubble flow data from every cluster over Vault-issued TLS.
+<h1 align="center">klu</h1>
 
-The design is in [docs/SPEC.md](docs/SPEC.md); where the build departs from it, the reason is in
-[docs/decisions/](docs/decisions/). Day-two procedures and demos are in [docs/runbook.md](docs/runbook.md).
+
+<p align="center">
+  <img src="docs/assets/klu-logo.svg" width="384" alt="korb">
+</p>
+
+<h3 align="center">klu is a multi-cluster Kubernetes control platform that runs anywhere.</h3>
+
+<br>
+Because it is built on Cluster API, the same control cluster that runs locally can also create clusters on bare metal, AWS, AKS or GKE.
+
+One command sets up Cluster API, GitOps, a service mesh, BGP, Vault PKI and fleet-wide observability, all working together.
+
+
+
+- **One control cluster for any infrastructure:** a kind management cluster runs Cluster API and Flux. Locally it uses the Docker provider to create a shared-services cluster and two workload clusters. Switch to another Cluster API provider and the same control cluster creates clusters on bare metal, AWS, AKS or GKE.
+- **Composable and driven by config:** each part (networking, secrets, PKI, observability) is a separate building block. You describe the fleet in config, and klu builds it, so you can add, remove or change parts without rewriting the platform.
+- **GitOps without GitHub:** Flux configures every cluster from OCI artifacts in a local registry, so nothing depends on GitHub or the internet.
+- **Cilium ClusterMesh:** pods connect directly across clusters, and services can be global.
+- **BGP peering:** the clusters peer with a router container that advertises service IPs, just as a top-of-rack switch would.
+- **Vault as the root of trust:** a three-node Raft cluster is auto-unsealed through Transit and set up with no manual steps. It provides PKI and secrets for the whole fleet.
+- **Per-cluster auth:** in each cluster, cert-manager and External Secrets log in to Vault through that cluster's own Kubernetes auth.
+- **Central observability:** a VictoriaMetrics/Grafana hub collects metrics and Hubble flow data from every cluster over TLS issued by Vault.
+
+
+Day-two procedures and demos are in [docs/runbook.md](docs/runbook.md).
 
 ## Topology
 
-```mermaid
-flowchart TB
-  subgraph host["WSL2 host: Docker bridge 'kind' 10.250.0.0/16, 14 containers, 4 Kubernetes clusters, 9 Kubernetes nodes"]
-    direction TB
-    zot["klu-zot x1<br/>OCI registry and pull-through cache<br/>10.250.128.2:5000"]
-    frr["klu-frr x1<br/>FRR router, AS 65000<br/>10.250.128.3"]
 
-    subgraph mgmt["klu-mgmt (kind): 1 node"]
-      capi["Cluster API<br/>Docker provider"]
-      flux["Flux x1<br/>namespace fleet"]
-      transit["Transit Vault x1<br/>unseal key"]
-    end
 
-    subgraph ss["shared-services: 1 LB container + 1 control plane + 3 workers, AS 65001"]
-      vault["Vault HA x3<br/>Raft, PKI, secrets"]
-      hub["Observability hub<br/>VictoriaMetrics x1, Grafana x1"]
-      ssstack["Cluster stack<br/>Cilium agent x4, operator x1,<br/>clustermesh-apiserver x1, Hubble relay x1,<br/>cert-manager, External Secrets,<br/>vmagent x1, echo x2"]
-    end
-
-    subgraph w1["workload-01: 1 LB container + 1 control plane + 1 worker, AS 65002"]
-      w1stack["Cluster stack<br/>Cilium agent x2, operator x1,<br/>clustermesh-apiserver x1, Hubble relay x1,<br/>cert-manager, External Secrets,<br/>vmagent x1, echo x2"]
-    end
-
-    subgraph w2["workload-02: 1 LB container + 1 control plane + 1 worker, AS 65003"]
-      w2stack["Cluster stack<br/>Cilium agent x2, operator x1,<br/>clustermesh-apiserver x1, Hubble relay x1,<br/>cert-manager, External Secrets,<br/>vmagent x1, echo x2"]
-    end
-  end
-
-  zot -- "fleet artifact, charts, images" --> flux
-  capi -- "creates" --> ss & w1 & w2
-  flux -- "configures via kubeconfig" --> ss & w1 & w2
-  transit -- "auto-unseal" --> vault
-  w1stack & w2stack & ssstack -- "certificates, secrets" --> vault
-  w1stack & w2stack & ssstack -- "metrics" --> hub
-  ss <-. "ClusterMesh" .-> w1
-  w1 <-. "ClusterMesh" .-> w2
-  ss <-. "ClusterMesh" .-> w2
-  frr <-. "BGP, 8 node sessions" .-> ss & w1 & w2
-```
+<img src="docs/assets/klu-infographic.webp" alt="klu">
 
 The Nodes column is control plane + workers. Each Cluster API cluster also has one HAProxy load-balancer
 container in front of its API server.
