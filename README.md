@@ -12,6 +12,7 @@
 Because it is built on Cluster API, the same control cluster that runs locally can also create clusters on bare metal, AWS, AKS or GKE.
 
 <br>
+<br>
 
 One command sets up Cluster API, GitOps, a service mesh, BGP, Vault PKI and fleet-wide observability, all working together.
 
