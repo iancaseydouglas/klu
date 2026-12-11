@@ -6,7 +6,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/common.sh"
 
 usage() {
   cat <<'EOF'
-usage: bootstrap/verify.sh [phase1|phase2|phase3|phase4|phase5|all|doctor] [--json] [--negative]
+usage: bootstrap/verify.sh [phase0|phase1|phase2|phase3|phase4|phase5|all|doctor] [--json] [--negative]
 
 Runs the live acceptance checks of a phase and of every phase below it ('all' = the recorded
 phase). One line per check: "ok: <what> [<command>]" or "FAIL: <what> [<command>]".
@@ -18,7 +18,8 @@ Exits non-zero if any check failed.
                reach the cluster within the refresh interval
   doctor       print the state of containers, clusters and Flux objects; never fails
 
-LoadBalancer checks from the WSL host need the host route in bgp mode (make host-routes).
+phase0 checks the control cluster alone. Cluster checks cover the enabled clusters only.
+LoadBalancer checks from the host need the host route in bgp mode (make host-routes).
 EOF
 }
 
@@ -83,6 +84,24 @@ zot_mirrors() {
 zot_artifacts() {
   curl -fsS --max-time 10 "http://127.0.0.1:$ZOT_PORT/v2/klu/fleet/tags/list" | jq -e '.tags | index("dev") != null'
 }
+routing_mode_is() {
+  [[ "$(kc "$1" -n kube-system get configmap cilium-config -o jsonpath='{.data.routing-mode}')" == "$2" ]]
+}
+node_routes() { # cluster prefix
+  local n
+  while IFS= read -r n; do
+    grep -qF "via $FRR_IP" <<<"$(docker exec "$n" ip route show "$2")" || return 1
+  done < <(node_names "$1")
+}
+frr_has_pod_routes() {
+  docker exec "$FRR_NAME" vtysh -c "show ip route $(cluster_var "$1" POD_CIDR) longer-prefixes json" |
+    jq -e --argjson n "$(node_count "$1")" '[.[][] | select(.protocol == "bgp")] | length >= $n'
+}
+cross_node_pods() {
+  kc "$1" -n kube-system exec ds/cilium -c cilium-agent -- cilium-health status --probe -o json |
+    jq -e --argjson n "$(node_count "$1")" '(.nodes | length) >= $n and
+      ([.nodes[]."health-endpoint" | .. | objects | select(has("status")) | .status // "" | select(. != "")] | length == 0)'
+}
 cp_host_published() {
   [[ -n "$(kc mgmt -n "$FLEET_NAMESPACE" get configmap "klu-vars-$1" -o jsonpath='{.data.CP_HOST}')" ]]
 }
@@ -99,6 +118,14 @@ phase1() {
     check "[$c] $(node_count "$c") nodes Ready" "kubectl get nodes" nodes_ready "$c"
     check "[$c] no kube-proxy DaemonSet and no KUBE-SERVICES chain" "kubectl -n kube-system get ds kube-proxy; docker exec <node> iptables-save" no_kube_proxy "$c"
     check "[$c] cilium status" "cilium status --wait" cilium_ok "$c"
+    if [[ "$ROUTING_MODE" == native ]]; then
+      check "[$c] Cilium routes natively" "kubectl -n kube-system get configmap cilium-config -o jsonpath='{.data.routing-mode}'" routing_mode_is "$c" native
+      check "[$c] every node routes $POD_SUPERNET via $FRR_IP" "docker exec <node> ip route show $POD_SUPERNET" node_routes "$c" "$POD_SUPERNET"
+      check "[$c] FRR holds a BGP route to every node's pod CIDR" "docker exec $FRR_NAME vtysh -c 'show ip route $(cluster_var "$c" POD_CIDR) longer-prefixes json'" frr_has_pod_routes "$c"
+      check "[$c] pods reach pods on every other node" "kubectl -n kube-system exec ds/cilium -- cilium-health status --probe -o json" cross_node_pods "$c"
+    else
+      check "[$c] Cilium tunnels over VXLAN" "kubectl -n kube-system get configmap cilium-config -o jsonpath='{.data.routing-mode}'" routing_mode_is "$c" tunnel
+    fi
     check "[$c] pod resolves DNS and reaches the internet" "kubectl run klu-verify-net --image=$CURL_IMAGE -- curl https://registry.k8s.io/v2/" pod_egress "$c"
   done < <(cluster_list "$phase")
 }
@@ -115,12 +142,6 @@ cilium_bgp_established() {
 }
 frr_has_route() {
   docker exec "$FRR_NAME" vtysh -c "show ip route $1/32 json" | jq -e 'length > 0'
-}
-node_routes() {
-  local n
-  while IFS= read -r n; do
-    grep -qF "via $FRR_IP" <<<"$(docker exec "$n" ip route show "$LB_BGP_SUPERNET")" || return 1
-  done < <(node_names "$1")
 }
 # answers_as <cluster> <cmd...>: the command's output names that cluster
 answers_as() {
@@ -146,7 +167,8 @@ policy_allows() { grep -qF restricted <<<"$(client_curl workload-01 "http://$(ec
 policy_denies() { ! client_curl shared-services "http://$(echo_pod_ip workload-02 restricted):8080/"; }
 
 phase2() {
-  local a b ip
+  local a b ip count
+  count="$(cluster_list | grep -c .)" || true # grep exits 1 for an empty list
   check "FRR has $(total_nodes 2) Established neighbours" "docker exec $FRR_NAME vtysh -c 'show bgp summary json'" frr_established "$(total_nodes 2)"
   while IFS= read -r a; do
     check "[$a] cilium bgp peers established on every node" "cilium bgp peers" cilium_bgp_established "$a"
@@ -154,12 +176,13 @@ phase2() {
       check "[$a] FRR has a route to $ip" "docker exec $FRR_NAME vtysh -c 'show ip route $ip/32 json'" frr_has_route "$ip"
     done
     if [[ "$LB_MODE" == bgp ]]; then
-      check "[$a] every node routes $LB_BGP_SUPERNET via $FRR_IP" "docker exec <node> ip route show $LB_BGP_SUPERNET" node_routes "$a"
+      check "[$a] every node routes $LB_BGP_SUPERNET via $FRR_IP" "docker exec <node> ip route show $LB_BGP_SUPERNET" node_routes "$a" "$LB_BGP_SUPERNET"
     fi
     check "[$a] clustermesh status" "cilium clustermesh status --wait" mesh_ok "$a"
-    check "[$a] global service answers from at least two clusters" "kubectl -n klu-demo exec deploy/client -- curl http://echo-global.klu-demo.svc.cluster.local/" global_service "$a"
+    ((count < 2)) ||
+      check "[$a] global service answers from at least two clusters" "kubectl -n klu-demo exec deploy/client -- curl http://echo-global.klu-demo.svc.cluster.local/" global_service "$a"
     ip="$(cluster_lb_var "$a" ECHO_IP)"
-    check "[$a] LoadBalancer IP $ip reachable from the WSL host" "curl http://$ip/" lb_from_host "$a" "$ip"
+    check "[$a] LoadBalancer IP $ip reachable from the host" "curl http://$ip/" lb_from_host "$a" "$ip"
     while IFS= read -r b; do
       [[ "$a" != "$b" ]] || continue
       ip="$(cluster_lb_var "$b" ECHO_IP)"
@@ -168,6 +191,7 @@ phase2() {
       check "[$a -> $b] pod reaches a pod IP directly" "kubectl -n klu-demo exec deploy/client -- curl http://<pod ip>:8080/" pod_to_pod "$a" "$b"
     done < <(cluster_list)
   done < <(cluster_list)
+  ((count == $(defined_clusters | grep -c .))) || return 0
   check "cross-cluster policy permits workload-01 -> restricted in workload-02" "kubectl -n klu-demo exec deploy/client -- curl http://<restricted pod ip>:8080/" policy_allows
   check "cross-cluster policy denies shared-services -> restricted in workload-02" "kubectl -n klu-demo exec deploy/client -- curl http://<restricted pod ip>:8080/" policy_denies
 }
@@ -300,7 +324,8 @@ doctor() {
   local c
   printf '== containers\n'
   docker ps -a --filter "network=$DOCKER_NETWORK" --format '{{.Names}}\t{{.Status}}' || true # informational only
-  printf '\n== recorded phase %s, LB_MODE %s\n' "$(current_phase)" "$LB_MODE"
+  printf '\n== recorded phase %s, enabled clusters: %s, LB_MODE %s, ROUTING_MODE %s\n' \
+    "$(current_phase)" "${ENABLED_CLUSTERS:-none}" "$LB_MODE" "$ROUTING_MODE"
   if [[ -f "$(kubeconfig_path mgmt)" ]]; then
     printf '\n== clusters and machines\n'
     kc mgmt -n "$FLEET_NAMESPACE" get clusters.cluster.x-k8s.io,machines.cluster.x-k8s.io 2>&1 || true # informational only
@@ -315,7 +340,7 @@ doctor() {
     [[ -f "$(kubeconfig_path "$c")" ]] || continue
     printf '\n== %s nodes\n' "$c"
     kc "$c" get nodes -o wide 2>&1 || true # informational only
-  done < <(cluster_list)
+  done < <(defined_clusters)
 }
 
 emit_json() {
@@ -332,7 +357,7 @@ main() {
         ;;
       --json) JSON=1 ;;
       --negative) NEGATIVE=1 ;;
-      phase[1-5] | all | doctor) target=$1 ;;
+      phase[0-5] | all | doctor) target=$1 ;;
       *) die "unknown argument '$1' (see --help)" ;;
     esac
     shift
@@ -344,7 +369,7 @@ main() {
   fi
   need cilium openssl base64
   if [[ "$target" == all ]]; then phase="$(current_phase)"; else phase="${target#phase}"; fi
-  valid_phase "$phase" || die "no phase recorded in .state/phase: run make phase1 first or name a phase"
+  valid_phase "$phase" || die "no phase recorded in .state/phase: run make up first or name a phase"
   [[ -f "$(kubeconfig_path mgmt)" ]] || die "no management kubeconfig (.secrets/kubeconfigs/mgmt): run make up"
 
   phase1 "$phase"

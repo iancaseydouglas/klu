@@ -52,10 +52,10 @@ def find_cycle(graph):
     return None
 
 
-def examine(phase, mode):
+def examine(phase, mode, routing="native", clusters=None):
     with tempfile.TemporaryDirectory() as out:
-        graph = fleet.render(phase, mode, out, None)["kustomizations"]
-    where = "phase %d (%s)" % (phase, mode)
+        graph = fleet.render(phase, mode, out, None, routing, clusters)["kustomizations"]
+    where = "phase %d (%s, %s%s)" % (phase, mode, routing, "" if clusters is None else ", clusters " + " ".join(clusters))
     for name, ks in graph.items():
         for dep in ks["dependsOn"]:
             check(dep in graph, "%s: %s dependsOn %s, which does not exist" % (where, name, dep))
@@ -82,9 +82,11 @@ def examine(phase, mode):
 def main():
     total = 0
     try:
-        for phase in range(1, 6):
+        for phase in range(0, 6):
             total += examine(phase, "bgp")
         total += examine(5, "l2")
+        total += examine(5, "bgp", "vxlan")
+        total += examine(2, "bgp", "native", ["workload-01"])
     except fleet.Failure as err:
         print("FAIL: %s" % err)
         return 1
@@ -92,7 +94,7 @@ def main():
         for message in FAILS:
             print("FAIL: %s" % message)
         return 1
-    print("ok: dependency graph acyclic and rule-conformant across 5 phases (%d Kustomizations examined)" % total)
+    print("ok: dependency graph acyclic and rule-conformant across 6 phases (%d Kustomizations examined)" % total)
     return 0
 
 

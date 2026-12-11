@@ -1,27 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 IFS=$'\n\t'
+KLU_FRESH_SELECTION=1
 # shellcheck source=lib/common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/common.sh"
 
 usage() {
   cat <<'EOF'
-usage: bootstrap/up.sh [--phase N] [--recover]
+usage: bootstrap/up.sh [--phase N] [--clusters "a b"|none] [--control-only] [--recover]
 
-Brings the fleet up to phase N (default 5). Phases are cumulative and every step is
-idempotent, so the command is safe to interrupt and re-run.
+Brings the fleet up to phase N. Phases are cumulative and every step is idempotent, so the
+command is safe to interrupt and re-run. Every default comes from config/klu.env; an environment
+variable of the same name, or the flag, overrides it for this run.
 
-  1  network, registry, management cluster, Cluster API, Flux, workload-01 with Cilium
-  2  FRR + BGP, shared-services and workload-02, ClusterMesh, demo workloads
+  0  network, registry, management cluster, Cluster API, Flux: the control cluster only
+  1  FRR, workload-01 with Cilium and its BGP peering
+  2  the other enabled clusters, ClusterMesh, demo workloads
   3  Transit Vault, HA Vault, PKI, per-cluster Kubernetes auth
   4  cert-manager and External Secrets on every workload cluster
   5  observability hub and spokes, Hubble relay on Vault-issued certificates
 
---recover   only after a restart of the management node container: re-export its kubeconfig,
-            unseal the Transit Vault and re-sync the variables. Never repairs CAPD clusters.
+--phase N       default UP_PHASE
+--clusters L    the clusters to create, a subset of CLUSTERS (default ENABLED_CLUSTERS); a
+                cluster dropped from the list is deleted. Phases 3-5 need shared-services.
+--control-only  same as --phase 0
+--recover       only after a restart of the management node container: re-export its kubeconfig,
+                unseal the Transit Vault and re-sync the variables. Never repairs CAPD clusters.
 
-Environment: LB_MODE=bgp|l2 (default from config/klu.env), HOST_ROUTES=1 (apply the WSL host
-route, sudo-gated), T_CLUSTER / T_FLUX / T_ROLLOUT / T_NODE (wait budgets in seconds).
+Environment: UP_PHASE, ENABLED_CLUSTERS, LB_MODE=bgp|l2, ROUTING_MODE=native|vxlan,
+HOST_ROUTES=1 (apply the host route, sudo-gated), T_CLUSTER / T_FLUX / T_ROLLOUT / T_NODE
+(wait budgets in seconds).
 EOF
 }
 
@@ -38,7 +46,7 @@ step() {
   printf '\n==> %s\n' "$STEP"
 }
 
-run() { bash "$BOOTSTRAP_DIR/$1" "${@:2}"; }
+run() { KLU_FRESH_SELECTION=0 bash "$BOOTSTRAP_DIR/$1" "${@:2}"; }
 
 has_endpoint() {
   [[ -n "$(kc mgmt -n "$FLEET_NAMESPACE" get cluster "$1" -o jsonpath='{.spec.controlPlaneEndpoint.host}' 2>/dev/null)" ]]
@@ -79,7 +87,7 @@ recover() {
 }
 
 main() {
-  local phase=5 do_recover=0 c
+  local phase=$UP_PHASE do_recover=0 c top k
   while (($# > 0)); do
     case "$1" in
       -h | --help)
@@ -87,9 +95,19 @@ main() {
         return 0
         ;;
       --phase)
-        [[ $# -ge 2 ]] || die "--phase needs a value (1-5)"
+        [[ $# -ge 2 ]] || die "--phase needs a value (0-5)"
         phase=$2
         shift 2
+        ;;
+      --clusters)
+        [[ $# -ge 2 ]] || die "--clusters needs a value (cluster names or none)"
+        ENABLED_CLUSTERS=$2
+        [[ "$ENABLED_CLUSTERS" == none ]] && ENABLED_CLUSTERS=""
+        shift 2
+        ;;
+      --control-only)
+        phase=0
+        shift
         ;;
       --recover)
         do_recover=1
@@ -98,19 +116,35 @@ main() {
       *) die "unknown argument '$1' (see --help)" ;;
     esac
   done
-  valid_phase "$phase" || die "phase must be 1..5, got '$phase'"
-  valid_mode "$LB_MODE" || die "LB_MODE must be bgp or l2, got '$LB_MODE'"
+  valid_phase "$phase" || die "phase must be 0..5, got '$phase'"
   mkdir -p "$STATE_DIR"
-  if [[ -f "$STATE_DIR/lb-mode" && "$(<"$STATE_DIR/lb-mode")" != "$LB_MODE" ]]; then
-    die "the fleet was built with LB_MODE=$(<"$STATE_DIR/lb-mode"), now LB_MODE=$LB_MODE: reserved IPs and certificates differ, run make down first"
+  for k in LB_MODE ROUTING_MODE; do
+    top="${k,,}"
+    top="$STATE_DIR/${top//_/-}"
+    if [[ -f "$top" && "$(<"$top")" != "${!k}" ]]; then
+      die "the fleet was built with $k=$(<"$top"), now $k=${!k}: addresses, certificates and the datapath differ, run make down first"
+    fi
+  done
+  check_selection
+  if ((do_recover == 1)); then
+    [[ ! -f "$STATE_DIR/enabled-clusters" ]] || ENABLED_CLUSTERS="$(<"$STATE_DIR/enabled-clusters")"
   fi
+  export LB_MODE ROUTING_MODE ENABLED_CLUSTERS
   if ((do_recover == 1)); then
     recover
     return 0
   fi
   local have
   have="$(current_phase)"
+  top="$(max_phase)"
+  ((have <= top)) ||
+    die "phase $have is recorded but ENABLED_CLUSTERS='$ENABLED_CLUSTERS' carries phase $top at most (phases 3-5 need $HUB_CLUSTER): run make down-clusters first"
+  if ((phase > top)); then
+    warn "ENABLED_CLUSTERS='$ENABLED_CLUSTERS' carries phase $top at most (phases 3-5 need $HUB_CLUSTER): bringing up phase $top"
+    phase=$top
+  fi
   ((phase >= have)) || phase=$have
+  log "phase $phase, clusters: $(cluster_list "$phase" | paste -sd' '), LB_MODE=$LB_MODE, ROUTING_MODE=$ROUTING_MODE"
 
   step "preflight"
   if mgmt_exists; then
@@ -119,12 +153,14 @@ main() {
     run preflight.sh
   fi
   printf '%s\n' "$LB_MODE" >"$STATE_DIR/lb-mode"
+  printf '%s\n' "$ROUTING_MODE" >"$STATE_DIR/routing-mode"
+  printf '%s\n' "$ENABLED_CLUSTERS" >"$STATE_DIR/enabled-clusters"
 
   step "docker network"
   run network.sh
   step "registry"
   run registry.sh
-  if ((phase >= 2)); then
+  if ((phase >= 1)); then
     step "FRR router"
     run frr.sh
   fi
@@ -134,7 +170,7 @@ main() {
   run capi.sh
   step "push charts and fleet artifact"
   run push.sh
-  step "variables (phase $phase, LB_MODE=$LB_MODE)"
+  step "variables (phase $phase, LB_MODE=$LB_MODE, ROUTING_MODE=$ROUTING_MODE)"
   run vars-sync.sh --phase "$phase"
   step "seed (Cilium CA)"
   run seed.sh --phase 1
@@ -189,12 +225,13 @@ main() {
     if [[ "${HOST_ROUTES:-0}" == 1 ]]; then
       run host-routes.sh apply
     else
-      log "to reach LoadBalancer IPs from WSL: make host-routes"
+      log "to reach LoadBalancer IPs from this host: make host-routes"
     fi
   fi
 
   STEP=summary
-  printf '\n==> phase %s is up (LB_MODE=%s, %ds). next: make verify-phase%s\n' "$phase" "$LB_MODE" "$SECONDS" "$phase"
+  printf '\n==> phase %s is up (clusters: %s; LB_MODE=%s, ROUTING_MODE=%s, %ds). next: make verify\n' \
+    "$phase" "$(cluster_list "$phase" | paste -sd' ')" "$LB_MODE" "$ROUTING_MODE" "$SECONDS"
 }
 
 main "$@"

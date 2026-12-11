@@ -6,9 +6,9 @@ B := bash bootstrap
 T := bash tests/static
 
 .PHONY: help preflight tools-static tools-runtime host-sysctl host-routes network registry frr mgmt capi flux push \
-	vars-sync seed unseal-transit vault vault-onboard phase1 phase2 phase3 phase4 phase5 up down-clusters down recover \
+	vars-sync seed unseal-transit vault vault-onboard control phase1 phase2 phase3 phase4 phase5 up down-clusters down recover \
 	verify verify-phase1 verify-phase2 verify-phase3 verify-phase4 verify-phase5 static lint render schemas test \
-	secrets-scan doctor resources purge-secrets
+	secrets-scan doctor diagnose resources purge-secrets
 
 help: ## list targets
 	@awk -F ':.*## ' '/^[a-z0-9-]+:.*## / {printf "%-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -29,7 +29,7 @@ host-sysctl: ## print the sysctl commands; apply them only with SUDO_OK=1
 	else echo 'not applied: re-run with SUDO_OK=1'; fi
 	@rm -f .host-sysctl.tmp
 
-host-routes: ## add the WSL route to the LoadBalancer range (sudo, asks first)
+host-routes: ## add the host route to the LoadBalancer range (sudo, asks first)
 	$(B)/host-routes.sh apply
 
 network: ## docker network
@@ -69,10 +69,13 @@ vault-onboard: ## per-cluster Kubernetes auth, CLUSTER=<name>
 	@[[ -n "$(CLUSTER)" ]] || { echo 'usage: make vault-onboard CLUSTER=<name>'; exit 2; }
 	$(B)/vault-onboard.sh $(CLUSTER)
 
-phase1: ## registry, management cluster, Cluster API, workload-01 with Cilium
+control: ## the control cluster only: registry, management cluster, Cluster API, Flux
+	$(B)/up.sh --control-only
+
+phase1: ## + FRR, workload-01 with Cilium and BGP peering
 	$(B)/up.sh --phase 1
 
-phase2: ## + FRR/BGP, the other clusters, ClusterMesh
+phase2: ## + the other enabled clusters, ClusterMesh
 	$(B)/up.sh --phase 2
 
 phase3: ## + Transit Vault, HA Vault, PKI, per-cluster auth
@@ -84,10 +87,10 @@ phase4: ## + cert-manager and External Secrets
 phase5: ## + observability hub, spokes, Hubble relay
 	$(B)/up.sh --phase 5
 
-up: ## everything (phase 1 to 5)
-	$(B)/up.sh --phase 5
+up: ## up to UP_PHASE with ENABLED_CLUSTERS (config/klu.env, or make up ENABLED_CLUSTERS="workload-01")
+	$(B)/up.sh
 
-down-clusters: ## delete only the three Cluster API clusters
+down-clusters: ## delete only the Cluster API clusters
 	$(B)/down.sh --clusters-only
 
 down: ## remove everything up created (PURGE_CACHE=1 also drops the registry cache)
@@ -136,6 +139,9 @@ secrets-scan: ## gitleaks on the working tree and the git history
 
 doctor: ## show containers, clusters and Flux state
 	$(B)/verify.sh doctor
+
+diagnose: ## korb findings for the control cluster and every enabled cluster (CLUSTER=<name> for one)
+	$(B)/diagnose.sh $(CLUSTER)
 
 resources: ## docker stats snapshot, saved to docs/measured/phase-N.txt
 	@n=$$(cat .state/phase 2>/dev/null || echo 0); docker stats --no-stream | tee docs/measured/phase-$$n.txt

@@ -48,6 +48,7 @@ def main():
     clusters = env["CLUSTERS"].split()
     bridge, dyn, infra = net(env["BRIDGE_SUBNET"]), net(env["BRIDGE_IP_RANGE"]), net(env["INFRA_RANGE"])
     lb_bgp, lb_l2 = net(env["LB_BGP_SUPERNET"]), net(env["LB_L2_RANGE"])
+    pod_super = net(env["POD_SUPERNET"])
 
     ranges = {"bridge": bridge, "lb-bgp": lb_bgp, "mgmt-pods": net(env["MGMT_POD_CIDR"]), "mgmt-services": net(env["MGMT_SVC_CIDR"])}
     for c in clusters:
@@ -66,6 +67,19 @@ def main():
     check(lb_l2.subnet_of(bridge) and not lb_l2.overlaps(dyn) and not lb_l2.overlaps(infra),
           "LB_L2_RANGE must be inside the bridge and outside the dynamic and infra ranges")
     check(env["LB_MODE"] in ("bgp", "l2"), "LB_MODE must be bgp or l2")
+    check(env["ROUTING_MODE"] in ("native", "vxlan"), "ROUTING_MODE must be native or vxlan")
+    check(env["ROUTING_MODE"] == "vxlan" or env["LB_MODE"] == "bgp", "ROUTING_MODE=native needs LB_MODE=bgp")
+    for name in ("AUTO_DIRECT_NODE_ROUTES", "BPF_MASQUERADE", "BPF_HOST_ROUTING"):
+        check(env[name] in ("true", "false"), "%s must be true or false" % name)
+    check(env["UP_PHASE"] in "012345" and len(env["UP_PHASE"]) == 1, "UP_PHASE must be 0..5")
+    enabled = env["ENABLED_CLUSTERS"].split()
+    check(set(enabled) <= set(clusters) and len(set(enabled)) == len(enabled), "ENABLED_CLUSTERS must be a subset of CLUSTERS")
+    check(set(env["PHASE1_CLUSTERS"].split()) <= set(clusters), "PHASE1_CLUSTERS must be a subset of CLUSTERS")
+    for c in clusters:
+        check(net(env[key(c, "POD_CIDR")]).subnet_of(pod_super), "%s POD_CIDR is outside POD_SUPERNET %s" % (c, pod_super))
+    for name, other in list(ranges.items()):
+        if not name.endswith("-pods") or name == "mgmt-pods":
+            check(not pod_super.overlaps(other), "POD_SUPERNET %s overlaps %s %s" % (pod_super, name, other))
 
     check(len(set(clusters)) == len(clusters), "cluster names are not unique")
     ids = [int(env[key(c, "ID")]) for c in clusters]
@@ -102,12 +116,19 @@ def main():
         check(str(spec["topology"]["workers"]["machineDeployments"][0]["replicas"]) == env[key(c, "WORKERS")], "%s worker count differs from klu.env" % c)
         values = yaml.safe_load(read("clusters/local/%s/cilium-values.yaml" % c))
         check(values == {"cluster": {"name": c, "id": int(env[key(c, "ID")])}}, "clusters/local/%s/cilium-values.yaml must hold exactly cluster.name and cluster.id from klu.env" % c)
+        selector = yaml.safe_load(read("clusters/local/mgmt/clusters/%s.yaml" % c))
+        check(selector["metadata"]["name"] == c + "-cluster" and selector["spec"]["path"] == "./clusters/local/${CLUSTER_DIR_%s}" % c.upper().replace("-", "_")
+              and selector["spec"]["postBuild"]["substitute"] == {"CLUSTER": c}, "clusters/local/mgmt/clusters/%s.yaml does not select cluster %s through CLUSTER_DIR" % (c, c))
+    listed = yaml.safe_load(read("clusters/local/mgmt/clusters/kustomization.yaml"))["resources"]
+    check(sorted(listed) == sorted(c + ".yaml" for c in clusters), "clusters/local/mgmt/clusters must hold one selector per cluster of CLUSTERS")
 
     for path in ["infrastructure/base/cilium/values.yaml", "infrastructure/base/cilium-mesh/configmap.yaml", "infrastructure/base/hubble/configmap.yaml"]:
         text = read(path)
-        for word in ("clusterPoolIPv4PodCIDRList", "ipv4NativeRoutingCIDR", "podCIDR"):
+        for word in ("clusterPoolIPv4PodCIDRList", "podCIDR", "10."):
             check(word not in text, "%s redefines a pod CIDR (%s); the Cluster object is the only place" % (path, word))
     base = yaml.safe_load(read("infrastructure/base/cilium/values.yaml").replace("${L2_ENABLED}", "false"))
+    check(base.get("routingMode") == "${CILIUM_ROUTING_MODE}" and base.get("ipv4NativeRoutingCIDR") == "${NATIVE_ROUTING_CIDR}",
+          "Cilium routingMode and ipv4NativeRoutingCIDR must come from klu-vars")
     check(base.get("ipam", {}).get("mode") == "kubernetes", "Cilium must run ipam.mode kubernetes")
     check(base.get("kubeProxyReplacement") is True, "Cilium must set kubeProxyReplacement: true")
 
@@ -149,21 +170,34 @@ def main():
     transit = yaml.safe_load(read("clusters/local/mgmt/transit/helmrelease.yaml"))
     check(str(transit["spec"]["values"]["server"]["service"]["nodePort"]) == env["TRANSIT_NODEPORT"], "Transit nodePort differs from TRANSIT_NODEPORT")
 
-    fixtures = fleet.load_fixtures(os.path.join(ROOT, "tests/fixtures/vars.env"), 5, "bgp")
-    l2 = fleet.load_fixtures(os.path.join(ROOT, "tests/fixtures/vars.env"), 5, "l2")
-    for mode, maps in (("BGP", fixtures), ("L2", l2)):
-        want = {"FRR_IP": env["FRR_IP"], "FRR_ASN": env["FRR_ASN"], "ZOT_ADDR": zot, "LB_ROUTE_CIDR": env["LB_BGP_SUPERNET"],
+    path = os.path.join(ROOT, "tests/fixtures/vars.env")
+    for mode, routing in (("BGP", "native"), ("BGP", "vxlan"), ("L2", "vxlan")):
+        maps = fleet.load_fixtures(path, 5, mode.lower(), routing)
+        native = routing == "native"
+        routes = [env["LB_BGP_SUPERNET"]] if mode == "BGP" else []
+        want = {"FRR_IP": env["FRR_IP"], "FRR_ASN": env["FRR_ASN"], "ZOT_ADDR": zot,
                 "VAULT_LB_IP": env[mode + "_VAULT_IP"], "VM_LB_IP": env[mode + "_VM_IP"], "GRAFANA_LB_IP": env[mode + "_GRAFANA_IP"],
-                "LB_MODE": mode.lower(), "L2_ENABLED": "true" if mode == "L2" else "false"}
+                "LB_MODE": mode.lower(), "L2_ENABLED": "true" if mode == "L2" else "false",
+                "ROUTING_MODE": routing, "CILIUM_ROUTING_MODE": "native" if native else "tunnel",
+                "NATIVE_ROUTING_CIDR": env["POD_SUPERNET"] if native else "",
+                "AUTO_DIRECT_NODE_ROUTES": env["AUTO_DIRECT_NODE_ROUTES"] if native else "false",
+                "BPF_MASQUERADE": env["BPF_MASQUERADE"] if native else "false",
+                "BPF_HOST_LEGACY_ROUTING": ("false" if env["BPF_HOST_ROUTING"] == "true" else "true") if native else "false",
+                "NODE_ROUTE_CIDRS": " ".join(routes + ([env["POD_SUPERNET"]] if native else [])),
+                "MESH_CLUSTERS": "[%s]" % ", ".join("{name: %s, port: 2379, ips: [%s]}" % (c, env[key(c, mode + "_MESH_IP")]) for c in clusters)}
+        where = "%s/%s" % (mode.lower(), routing)
         for c in clusters:
-            want["MESH_IP_" + c.upper().replace("-", "_")] = env[key(c, mode + "_MESH_IP")]
+            want["CLUSTER_DIR_" + c.upper().replace("-", "_")] = c
             per = {"CLUSTER_ID": env[key(c, "ID")], "LOCAL_ASN": env[key(c, "ASN")], "POD_CIDR": env[key(c, "POD_CIDR")],
                    "LB_POOL_CIDR": env[key(c, mode + "_POOL")], "MESH_LB_IP": env[key(c, mode + "_MESH_IP")],
                    "ECHO_LB_IP": env[key(c, mode + "_ECHO_IP")]}
             for k, v in per.items():
-                check(maps["klu-vars-" + c].get(k) == v, "fixture klu-vars-%s %s (%s mode) is %s, klu.env says %s" % (c, k, mode, maps["klu-vars-" + c].get(k), v))
+                check(maps["klu-vars-" + c].get(k) == v, "fixture klu-vars-%s %s (%s) is %s, klu.env says %s" % (c, k, where, maps["klu-vars-" + c].get(k), v))
         for k, v in want.items():
-            check(maps["klu-vars"].get(k) == v, "fixture klu-vars %s (%s mode) is %s, klu.env says %s" % (k, mode, maps["klu-vars"].get(k), v))
+            check(maps["klu-vars"].get(k) == v, "fixture klu-vars %s (%s) is %s, klu.env says %s" % (k, where, maps["klu-vars"].get(k), v))
+    control = fleet.load_fixtures(path, 0, "bgp")["klu-vars"]
+    check(all(control["CLUSTER_DIR_" + c.upper().replace("-", "_")] == "disabled" for c in clusters) and control["MESH_CLUSTERS"] == "[]",
+          "phase 0 fixtures must disable every cluster")
 
     if FAILS:
         for message in FAILS:

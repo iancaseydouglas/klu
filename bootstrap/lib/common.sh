@@ -10,7 +10,10 @@ STATE_DIR="${KLU_STATE_DIR:-$KLU_ROOT/.state}"
 CACHE_DIR="$KLU_ROOT/.cache"
 KUBECONFIG_DIR="$SECRETS_DIR/kubeconfigs"
 
-_klu_env_lb_mode="${LB_MODE:-}"
+_klu_env=()
+while IFS= read -r _klu_key; do
+  [[ -n "${!_klu_key+x}" ]] && _klu_env+=("$_klu_key=${!_klu_key}")
+done < <(sed -n 's/^\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$KLU_ROOT/config/klu.env")
 # shellcheck source=../../config/klu.env
 source "$KLU_ROOT/config/klu.env"
 # shellcheck source=../../config/versions.env
@@ -19,17 +22,21 @@ if [[ -f "$SECRETS_DIR/.env.local" ]]; then
   # shellcheck source=/dev/null
   source "$SECRETS_DIR/.env.local"
 fi
-LB_MODE="${_klu_env_lb_mode:-$LB_MODE}"
-unset _klu_env_lb_mode
+if [[ "${KLU_FRESH_SELECTION:-0}" != 1 ]]; then
+  for _klu_key in LB_MODE ROUTING_MODE ENABLED_CLUSTERS; do
+    _klu_file="${_klu_key,,}"
+    _klu_file="$STATE_DIR/${_klu_file//_/-}"
+    [[ -f "$_klu_file" ]] && printf -v "$_klu_key" '%s' "$(<"$_klu_file")"
+  done
+fi
+for _klu_kv in "${_klu_env[@]+"${_klu_env[@]}"}"; do
+  printf -v "${_klu_kv%%=*}" '%s' "${_klu_kv#*=}"
+done
+unset _klu_env _klu_key _klu_kv _klu_file
+[[ "$ENABLED_CLUSTERS" == none ]] && ENABLED_CLUSTERS=""
 
 PATH="${KLU_BIN_DIR:-$KLU_ROOT/.bin}:$PATH"
 export PATH
-
-T_NODE="${T_NODE:-600}"
-T_ROLLOUT="${T_ROLLOUT:-600}"
-T_CLUSTER="${T_CLUSTER:-900}"
-T_FLUX="${T_FLUX:-1200}"
-T_SHORT="${T_SHORT:-120}"
 
 log() { printf 'INFO: %s\n' "$*"; }
 warn() { printf 'WARN: %s\n' "$*" >&2; }
@@ -85,17 +92,60 @@ wait_until() {
 }
 
 valid_mode() { [[ "$1" == bgp || "$1" == l2 ]]; }
-valid_phase() { [[ "$1" =~ ^[1-5]$ ]]; }
+valid_routing() { [[ "$1" == native || "$1" == vxlan ]]; }
+valid_phase() { [[ "$1" =~ ^[0-5]$ ]]; }
+HUB_CLUSTER="shared-services"
 
-# cluster_list [phase]: clusters present in that phase (default: all)
-cluster_list() {
-  local list="$CLUSTERS" c
-  [[ "${1:-5}" == 1 ]] && list="$PHASE1_CLUSTERS"
-  local IFS=' '
-  for c in $list; do printf '%s\n' "$c"; done
+defined_clusters() {
+  local IFS=' ' c
+  for c in $CLUSTERS; do printf '%s\n' "$c"; done
 }
 
-is_cluster() { cluster_list | grep -qxF -- "$1"; }
+is_cluster() { [[ " $CLUSTERS " == *" $1 "* ]]; }
+is_enabled() { [[ " $ENABLED_CLUSTERS " == *" $1 "* ]]; }
+
+# cluster_list [phase]: enabled clusters present in that phase (default: every enabled cluster)
+cluster_list() {
+  local phase="${1:-5}" IFS=' ' c
+  [[ "$phase" == 0 ]] && return 0
+  for c in $ENABLED_CLUSTERS; do
+    [[ "$phase" == 1 && " $PHASE1_CLUSTERS " != *" $c "* ]] && continue
+    printf '%s\n' "$c"
+  done
+}
+
+# in_phase <phase> <cluster>: that cluster is enabled and present in that phase
+in_phase() { [[ $'\n'"$(cluster_list "$1")"$'\n' == *$'\n'"$2"$'\n'* ]]; }
+
+# max_phase: the highest phase the enabled clusters can carry
+max_phase() {
+  if [[ -z "$ENABLED_CLUSTERS" ]]; then
+    printf '0\n'
+  elif is_enabled "$HUB_CLUSTER"; then
+    printf '5\n'
+  else
+    printf '2\n'
+  fi
+}
+
+check_selection() {
+  local IFS=' ' c
+  valid_mode "$LB_MODE" || die "LB_MODE must be bgp or l2, got '$LB_MODE'"
+  valid_routing "$ROUTING_MODE" || die "ROUTING_MODE must be native or vxlan, got '$ROUTING_MODE'"
+  [[ "$ROUTING_MODE" == vxlan || "$LB_MODE" == bgp ]] ||
+    die "ROUTING_MODE=native needs LB_MODE=bgp: both ride on the node routes via $FRR_IP; use ROUTING_MODE=vxlan with LB_MODE=l2"
+  for c in $ENABLED_CLUSTERS; do
+    is_cluster "$c" || die "ENABLED_CLUSTERS names '$c', which config/klu.env CLUSTERS does not define ($CLUSTERS)"
+  done
+}
+
+# node_route_cidrs: what every node sends to FRR
+node_route_cidrs() {
+  local out=""
+  [[ "$LB_MODE" == bgp ]] && out="$LB_BGP_SUPERNET"
+  [[ "$ROUTING_MODE" == native ]] && out="${out:+$out }$POD_SUPERNET"
+  printf '%s\n' "$out"
+}
 
 # cluster_var workload-01 POD_CIDR -> $WORKLOAD_01_POD_CIDR
 cluster_var() {
@@ -116,7 +166,7 @@ lb_var() {
 }
 
 current_phase() {
-  if [[ -f "$STATE_DIR/phase" ]]; then cat "$STATE_DIR/phase"; else printf '0\n'; fi
+  if [[ -f "$STATE_DIR/phase" ]]; then cat "$STATE_DIR/phase"; else printf -- '-1\n'; fi
 }
 
 kubeconfig_path() { printf '%s/%s\n' "$KUBECONFIG_DIR" "$1"; }

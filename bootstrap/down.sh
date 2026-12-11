@@ -8,8 +8,8 @@ usage() {
   cat <<EOF
 usage: bootstrap/down.sh [--clusters-only] [--purge-cache] [--force-names]
 
-Removes what up.sh created, in reverse order: the WSL host route (if recorded), the three
-workload clusters, '$MGMT_CLUSTER', '$FRR_NAME', '$ZOT_NAME', the docker network '$DOCKER_NETWORK'
+Removes what up.sh created, in reverse order: the host route (if recorded), every defined
+workload cluster, '$MGMT_CLUSTER', '$FRR_NAME', '$ZOT_NAME', the docker network '$DOCKER_NETWORK'
 (only if labelled $KLU_LABEL_KEY=$KLU_LABEL_VALUE and empty) and .state/.
 
   --clusters-only   delete only the Cluster API clusters; the management cluster, registry,
@@ -40,7 +40,7 @@ remove_cluster_containers() {
       found=1
     done < <(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$c")
     if ((found == 1)); then removed+=("containers of cluster $c"); else already+=("containers of cluster $c"); fi
-  done < <(cluster_list)
+  done < <(defined_clusters)
 }
 
 clusters_only() {
@@ -64,7 +64,7 @@ clusters_only() {
   while IFS= read -r o; do
     kc mgmt -n "$FLEET_NAMESPACE" delete configmap "klu-vars-$o" "vault-onboarded-$o" --ignore-not-found >/dev/null
     rm -f -- "$(kubeconfig_path "$o")"
-  done < <(cluster_list)
+  done < <(defined_clusters)
 }
 
 full_down() {

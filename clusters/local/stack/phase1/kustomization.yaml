@@ -3,3 +3,4 @@ kind: Kustomization
 resources:
   - cluster-ready.yaml
   - cilium.yaml
+  - cilium-config.yaml

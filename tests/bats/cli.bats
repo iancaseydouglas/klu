@@ -15,11 +15,11 @@ setup() { setup_shims; }
   done
 }
 
-@test "up.sh rejects a phase outside 1..5 before touching anything" {
+@test "up.sh rejects a phase outside 0..5 before touching anything" {
   run bash "$REPO/bootstrap/up.sh" --phase 9
   [ "$status" -ne 0 ]
   [ ! -s "$SHIM_LOG" ]
-  [[ "$output" == *"phase must be 1..5"* ]]
+  [[ "$output" == *"phase must be 0..5"* ]]
 }
 
 @test "up.sh rejects an unknown LB_MODE" {
@@ -38,6 +38,38 @@ setup() { setup_shims; }
   [[ "$output" == *"built with LB_MODE=bgp"* ]]
 }
 
+@test "up.sh refuses to switch ROUTING_MODE on a fleet built with the other mode" {
+  mkdir -p "$KLU_STATE_DIR"
+  echo native >"$KLU_STATE_DIR/routing-mode"
+  ROUTING_MODE=vxlan run bash "$REPO/bootstrap/up.sh" --phase 2
+  [ "$status" -ne 0 ]
+  [ -z "$(mutations)" ]
+  [[ "$output" == *"built with ROUTING_MODE=native"* ]]
+}
+
+@test "up.sh rejects native routing with l2 LoadBalancers" {
+  LB_MODE=l2 ROUTING_MODE=native run bash "$REPO/bootstrap/up.sh" --phase 1
+  [ "$status" -ne 0 ]
+  [ -z "$(mutations)" ]
+  [[ "$output" == *"ROUTING_MODE=native needs LB_MODE=bgp"* ]]
+}
+
+@test "up.sh rejects a cluster that config/klu.env does not define" {
+  run bash "$REPO/bootstrap/up.sh" --clusters "workload-01 nosuch"
+  [ "$status" -ne 0 ]
+  [ -z "$(mutations)" ]
+  [[ "$output" == *"ENABLED_CLUSTERS names 'nosuch'"* ]]
+}
+
+@test "up.sh refuses to drop shared-services from a fleet that runs Vault" {
+  mkdir -p "$KLU_STATE_DIR"
+  echo 3 >"$KLU_STATE_DIR/phase"
+  ENABLED_CLUSTERS=workload-01 run bash "$REPO/bootstrap/up.sh"
+  [ "$status" -ne 0 ]
+  [ -z "$(mutations)" ]
+  [[ "$output" == *"phases 3-5 need shared-services"* ]]
+}
+
 @test "vault-onboard.sh rejects a cluster that is not in the address plan" {
   run bash "$REPO/bootstrap/vault-onboard.sh" nosuch
   [ "$status" -ne 0 ]
@@ -49,7 +81,7 @@ setup() { setup_shims; }
   run bash "$REPO/bootstrap/vars-sync.sh"
   [ "$status" -ne 0 ]
   [ -z "$(mutations)" ]
-  [[ "$output" == *"use --phase 1..5"* ]]
+  [[ "$output" == *"use --phase 0..5"* ]]
 }
 
 @test "verify.sh rejects an unknown argument" {

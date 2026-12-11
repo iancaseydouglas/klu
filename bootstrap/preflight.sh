@@ -12,13 +12,14 @@ Read-only host checks (SPEC 3.5). Installs nothing, changes nothing. Prints one 
 check (PASS/FAIL/WARN/INFO) and exits non-zero if any check failed.
 
 Environment:
-  MIN_MEM_GIB   required MemAvailable in GiB (default 30)
-  MIN_DISK_GB   required free space on Docker's data root in GB (default 60)
+  MIN_MEM_GIB   required MemAvailable in GiB (default from config/klu.env)
+  MIN_DISK_GB   required free space on Docker's data root in GB (default from config/klu.env)
+
+Runs on WSL2 and on native Linux (Debian and derivatives); the .wslconfig checks apply to WSL2 only.
 EOF
 }
 
-MIN_MEM_GIB="${MIN_MEM_GIB:-30}"
-MIN_DISK_GB="${MIN_DISK_GB:-60}"
+WSL=0
 FAILS=0
 DOCKER_OK=0
 
@@ -42,25 +43,29 @@ declare -A KERNEL_MODULE=(
 
 version_ge() { [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" == "$2" ]]; }
 
-check_wsl() {
-  local rel
+check_host() {
+  local rel os=""
   rel="$(cat /proc/sys/kernel/osrelease)"
   if grep -qi microsoft <<<"$rel"; then
+    WSL=1
     pass "WSL2 kernel ($rel)"
   else
-    fail "not WSL2: /proc/sys/kernel/osrelease is '$rel' and does not contain 'microsoft'"
+    [[ -r /etc/os-release ]] && os="$(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release)"
+    pass "native Linux kernel $rel (${os:-unknown distribution})"
   fi
   if [[ "$(cat /proc/1/comm)" == systemd ]]; then
     pass "systemd is PID 1"
-  else
+  elif ((WSL == 1)); then
     fail "PID 1 is '$(cat /proc/1/comm)', not systemd: set 'systemd=true' under [boot] in /etc/wsl.conf, then 'wsl --shutdown'"
+  else
+    warnc "PID 1 is '$(cat /proc/1/comm)', not systemd: make sure the Docker daemon is started some other way"
   fi
 }
 
 check_docker() {
   local line os ver
   if ! command -v docker >/dev/null 2>&1; then
-    fail "docker not found: install Docker Engine inside this distro (Docker Desktop is unsupported)"
+    fail "docker not found: install Docker Engine on this host (inside the WSL distro; Docker Desktop is unsupported)"
     return 0
   fi
   if ! line="$(docker info --format '{{.OperatingSystem}}|{{.ServerVersion}}' 2>/dev/null)"; then
@@ -71,7 +76,7 @@ check_docker() {
   IFS='|' read -r os ver <<<"$line"
   info "docker server $ver on '$os'"
   if [[ "$os" == *"Docker Desktop"* ]]; then
-    fail "Docker Desktop detected: its VM isolates container IPs from WSL, which breaks node routes and direct node IPs"
+    fail "Docker Desktop detected: its VM isolates container IPs from the host, which breaks node routes and direct node IPs"
   else
     pass "engine is not Docker Desktop"
   fi
@@ -115,7 +120,7 @@ check_kernel() {
         if [[ -n "${KERNEL_MODULE[$opt]+x}" ]] && module_available "${KERNEL_MODULE[$opt]}"; then
           info "CONFIG_$opt=m, module ${KERNEL_MODULE[$opt]} is loaded or loadable"
         else
-          fail "CONFIG_$opt=m and module ${KERNEL_MODULE[$opt]:-unknown} is neither loaded nor loadable: add it to loadKernelModules= in .wslconfig"
+          fail "CONFIG_$opt=m and module ${KERNEL_MODULE[$opt]:-unknown} is neither loaded nor loadable: modprobe it (on WSL add it to loadKernelModules= in .wslconfig)"
           missing=$((missing + 1))
         fi
         ;;
@@ -145,7 +150,7 @@ check_resources() {
   if ((kib >= MIN_MEM_GIB * 1024 * 1024)); then
     pass "MemAvailable $((kib / 1024 / 1024)) GiB (>= $MIN_MEM_GIB)"
   else
-    fail "MemAvailable $((kib / 1024 / 1024)) GiB < $MIN_MEM_GIB GiB: raise memory= in %UserProfile%\\.wslconfig, then 'wsl --shutdown'"
+    fail "MemAvailable $((kib / 1024 / 1024)) GiB < $MIN_MEM_GIB GiB (on WSL raise memory= in %UserProfile%\\.wslconfig, then 'wsl --shutdown'; fewer ENABLED_CLUSTERS need less)"
   fi
   ((DOCKER_OK == 1)) || return 0
   root="$(docker info --format '{{.DockerRootDir}}')"
@@ -160,6 +165,7 @@ check_resources() {
 
 check_wslconfig() {
   local f val
+  ((WSL == 1)) || return 0
   f="$(find /mnt/c/Users -maxdepth 2 -name .wslconfig 2>/dev/null | head -n1)" || f=""
   if [[ -z "$f" ]]; then
     warnc "no .wslconfig found under /mnt/c/Users: defaults apply (vmIdleTimeout 60000 ms stops an idle VM); see README"
@@ -177,10 +183,10 @@ check_wslconfig() {
 
 plan_ranges() {
   local c
-  printf '%s %s %s %s' "$BRIDGE_SUBNET" "$LB_BGP_SUPERNET" "$MGMT_POD_CIDR" "$MGMT_SVC_CIDR"
+  printf '%s %s %s %s %s' "$BRIDGE_SUBNET" "$LB_BGP_SUPERNET" "$POD_SUPERNET" "$MGMT_POD_CIDR" "$MGMT_SVC_CIDR"
   while IFS= read -r c; do
-    printf ' %s %s' "$(cluster_var "$c" POD_CIDR)" "$(cluster_var "$c" SVC_CIDR)"
-  done < <(cluster_list)
+    printf ' %s' "$(cluster_var "$c" SVC_CIDR)"
+  done < <(defined_clusters)
 }
 
 report_collisions() { # label plan against
@@ -268,7 +274,7 @@ report_state() {
   if network_exists; then info "docker network $DOCKER_NETWORK exists"; else info "docker network $DOCKER_NETWORK absent"; fi
   while IFS= read -r c; do
     if container_exists "$c-lb"; then info "cluster $c: load balancer container exists"; else info "cluster $c absent"; fi
-  done < <(cluster_list)
+  done < <(defined_clusters)
 }
 
 main() {
@@ -276,7 +282,7 @@ main() {
     usage
     return 0
   fi
-  check_wsl
+  check_host
   check_docker
   check_cgroup
   check_kernel

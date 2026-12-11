@@ -8,7 +8,7 @@ usage() {
   cat <<EOF
 usage: bootstrap/host-routes.sh show|apply|remove
 
-  show     print the WSL host route to the LoadBalancer range and whether it is present
+  show     print the host route to the LoadBalancer range and whether it is present
   apply    sudo ip route replace $LB_BGP_SUPERNET via $FRR_IP
   remove   sudo ip route del $LB_BGP_SUPERNET via $FRR_IP
 

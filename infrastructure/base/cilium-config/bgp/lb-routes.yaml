@@ -24,23 +24,24 @@ spec:
         - name: routes
           image: ${BUSYBOX_IMAGE}
           env:
-            - name: ROUTE_PREFIX
-              value: "${LB_ROUTE_CIDR}"
+            - name: ROUTE_PREFIXES
+              value: "${NODE_ROUTE_CIDRS}"
             - name: ROUTE_VIA
               value: "${FRR_IP}"
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -eu
-              want="$ROUTE_PREFIX via $ROUTE_VIA "
               while true; do
-                if ip route show | grep -qF "$want"; then
-                  echo "unchanged $ROUTE_PREFIX via $ROUTE_VIA"
-                elif ip route replace "$ROUTE_PREFIX" via "$ROUTE_VIA"; then
-                  echo "changed $ROUTE_PREFIX via $ROUTE_VIA"
-                else
-                  echo "error ip route replace $ROUTE_PREFIX via $ROUTE_VIA failed"
-                fi
+                for prefix in $ROUTE_PREFIXES; do
+                  if ip route show | grep -qF "$prefix via $ROUTE_VIA "; then
+                    echo "unchanged $prefix via $ROUTE_VIA"
+                  elif ip route replace "$prefix" via "$ROUTE_VIA"; then
+                    echo "changed $prefix via $ROUTE_VIA"
+                  else
+                    echo "error ip route replace $prefix via $ROUTE_VIA failed"
+                  fi
+                done
                 sleep 30
               done
           readinessProbe:
@@ -48,7 +49,7 @@ spec:
               command:
                 - /bin/sh
                 - -c
-                - ip route show | grep -qF "$ROUTE_PREFIX via $ROUTE_VIA "
+                - for prefix in $ROUTE_PREFIXES; do ip route show | grep -qF "$prefix via $ROUTE_VIA " || exit 1; done
             initialDelaySeconds: 2
             periodSeconds: 10
           resources:

@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${CLUSTER}-disabled
+  namespace: fleet
+data:
+  cluster: ${CLUSTER}

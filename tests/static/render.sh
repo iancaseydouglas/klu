@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# make render: render the fleet the way Flux would (every phase, both LB modes), render every HelmRelease with
+# make render: render the fleet the way Flux would (every phase, both LB modes, both routing modes, the control
+# cluster alone and a one-cluster fleet), render every HelmRelease with
 # its merged values, validate everything with kubeconform -strict and assert what the design relies on.
 # --write-images-lock rewrites config/images.lock from the phase 5 render.
 set -euo pipefail
@@ -24,11 +25,22 @@ count_objects() { # file kind name
   yq ea "[.] | map(select(.kind == \"$2\" and .metadata.name == \"$3\")) | length" "$1"
 }
 
-for combo in bgp-1 bgp-2 bgp-3 bgp-4 bgp-5 l2-5; do
+for combo in bgp-0 bgp-1 bgp-2 bgp-3 bgp-4 bgp-5 l2-5 vxlan-5 one-2; do
   mode="${combo%-*}"
   phase="${combo#*-}"
+  extra=()
+  case "$mode" in
+    vxlan)
+      mode=bgp
+      extra=(--routing vxlan)
+      ;;
+    one)
+      mode=bgp
+      extra=(--clusters workload-01)
+      ;;
+  esac
   d="$OUT/$combo"
-  if ! python3 -I "$ROOT/tests/static/fleet.py" render --phase "$phase" --mode "$mode" --out "$d" --charts "$CACHE/charts"; then
+  if ! python3 -I "$ROOT/tests/static/fleet.py" render --phase "$phase" --mode "$mode" "${extra[@]+"${extra[@]}"}" --out "$d" --charts "$CACHE/charts"; then
     bad "$combo: render failed"
     continue
   fi
@@ -51,12 +63,51 @@ done
 p1="$OUT/bgp-1/workload-01/helm-workload-01-cilium.yaml"
 p5="$OUT/bgp-5/workload-01/helm-workload-01-cilium.yaml"
 l5="$OUT/l2-5/workload-01/helm-workload-01-cilium.yaml"
-if [[ -f "$p1" && -f "$p5" && -f "$l5" ]]; then
+v5="$OUT/vxlan-5/workload-01/helm-workload-01-cilium.yaml"
+if [[ "$(jq -r '[.applied[] | select(.kind == "Cluster")] | length' "$OUT/bgp-0/graph.json")" == 0 ]]; then
+  ok "phase 0 creates no cluster"
+else
+  bad "phase 0 renders a Cluster object"
+fi
+if [[ "$(jq -r '.helmreleases | length' "$OUT/bgp-0/graph.json")" == 0 ]]; then ok "phase 0 has no HelmRelease"; else bad "phase 0 renders a HelmRelease"; fi
+if [[ "$(jq -r '[.applied[] | select(.kind == "ClusterClass")] | length' "$OUT/bgp-0/graph.json")" == 1 ]]; then
+  ok "phase 0 has the ClusterClass ready for clusters"
+else
+  bad "phase 0 renders no ClusterClass"
+fi
+if [[ "$(jq -r '[.applied[] | select(.kind == "Cluster") | .name] | join(" ")' "$OUT/one-2/graph.json")" == workload-01 ]]; then
+  ok "a one-cluster fleet creates only that cluster"
+else
+  bad "the one-cluster render does not hold exactly Cluster workload-01"
+fi
+if [[ -f "$OUT/one-2/workload-01/values-workload-01-cilium.yaml" ]]; then
+  if [[ "$(yq '.clustermesh.config.clusters | map(.name) | join(" ")' "$OUT/one-2/workload-01/values-workload-01-cilium.yaml")" == workload-01 ]]; then
+    ok "a one-cluster fleet meshes with nothing else"
+  else
+    bad "the one-cluster mesh lists a cluster that is not enabled"
+  fi
+  if [[ "$(yq '.clustermesh.config.clusters | length' "$OUT/bgp-5/workload-01/values-workload-01-cilium.yaml")" == 3 ]]; then
+    ok "the full fleet meshes three clusters"
+  else
+    bad "the full mesh does not list three clusters"
+  fi
+fi
+if [[ -f "$p1" && -f "$p5" && -f "$l5" && -f "$v5" ]]; then
   has "$p1" "kube-proxy-replacement: 'true'" "phase 1 Cilium replaces kube-proxy"
   has "$p1" "cluster-name: workload-01" "phase 1 Cilium has its cluster name"
   has "$p1" "cluster-id: '2'" "phase 1 Cilium has its cluster id"
   has "$p1" "ipam: kubernetes" "phase 1 Cilium uses the node podCIDRs"
   has "$p1" "enable-bgp-control-plane: 'true'" "phase 1 Cilium enables the BGP control plane"
+  has "$p1" "routing-mode: native" "native mode routes without a tunnel"
+  has "$p1" "ipv4-native-routing-cidr: 10.8.0.0/13" "native mode does not masquerade inside the pod supernet"
+  has "$p1" "enable-bpf-masquerade: 'true'" "native mode masquerades in eBPF"
+  has "$p1" "enable-host-legacy-routing: 'true'" "native mode keeps the host stack for forwarding (Docker DNS)"
+  has "$p1" "auto-direct-node-routes: 'false'" "native mode leaves pod routes to BGP and FRR"
+  has "$v5" "routing-mode: tunnel" "vxlan mode tunnels"
+  has "$v5" "tunnel-protocol: vxlan" "vxlan mode uses VXLAN"
+  has "$v5" "enable-bpf-masquerade: 'false'" "vxlan mode masquerades as before"
+  lacks "$v5" "ipv4-native-routing-cidr" "vxlan mode sets no native routing CIDR"
+  has "$l5" "routing-mode: tunnel" "l2 mode tunnels"
   has "$p1" "value: 10.250.0.20" "phase 1 Cilium talks to the control-plane endpoint from klu-vars-workload-01"
   if [[ "$(count_objects "$p1" Deployment clustermesh-apiserver)" == 0 ]]; then ok "phase 1 Cilium has no clustermesh-apiserver"; else bad "phase 1 renders a clustermesh-apiserver Deployment"; fi
   if [[ "$(count_objects "$p1" Deployment hubble-relay)" == 0 ]]; then ok "phase 1 Cilium has no Hubble relay"; else bad "phase 1 renders a hubble-relay Deployment"; fi
@@ -70,6 +121,14 @@ if [[ -f "$p1" && -f "$p5" && -f "$l5" ]]; then
   has "$l5" "lbipam.cilium.io/ips: 10.250.200.74" "l2 mode moves the reserved IPs into the bridge subnet"
 else
   bad "Cilium renders missing"
+fi
+if [[ -f "$OUT/bgp-1/workload-01/workload-01-cilium-config.yaml" ]]; then
+  has "$OUT/bgp-1/workload-01/workload-01-cilium-config.yaml" "kind: CiliumBGPClusterConfig" "phase 1 peers with FRR"
+  has "$OUT/bgp-1/workload-01/workload-01-cilium-config.yaml" "value: 10.251.0.0/16 10.8.0.0/13" "native mode routes the LoadBalancer and pod supernets via FRR"
+  has "$OUT/vxlan-5/workload-01/workload-01-cilium-config.yaml" "value: 10.251.0.0/16" "vxlan mode routes the LoadBalancer supernet via FRR"
+  lacks "$OUT/vxlan-5/workload-01/workload-01-cilium-config.yaml" "10.8.0.0/13" "vxlan mode leaves pod traffic to the tunnel"
+else
+  bad "phase 1 renders no cilium-config"
 fi
 if [[ -f "$OUT/bgp-5/workload-01/workload-01-cilium-config.yaml" ]]; then
   has "$OUT/bgp-5/workload-01/workload-01-cilium-config.yaml" "name: klu-lb-routes" "bgp mode deploys klu-lb-routes"

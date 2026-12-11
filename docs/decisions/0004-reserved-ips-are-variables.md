@@ -7,7 +7,7 @@ the reserved IPs are not written into manifests.
 Decision: `config/klu.env` holds both address sets (`*_BGP_*`, `*_L2_*`; the L2 range is cut into one /26
 per cluster). `vars-sync.sh` publishes the set for the current `LB_MODE` in `klu-vars` and
 `klu-vars-<cluster>`; manifests use `${VAULT_LB_IP}`, `${MESH_LB_IP}` and so on. The structural differences
-are two directories, `infrastructure/base/cilium-config/bgp` (with `klu-lb-routes`) and `.../l2` (with the
+are two directories, `infrastructure/base/cilium-config/bgp` (with `klu-lb-routes`; see [0009](0009-native-routing-through-frr.md) for the routes it carries now) and `.../l2` (with the
 `CiliumL2AnnouncementPolicy`), selected by `${LB_MODE}` in the path. `l2announcements.enabled` follows
 `${L2_ENABLED}`; `devices: eth0` and the raised client rate limit are set in both modes to keep the two
 renders close.

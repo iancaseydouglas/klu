@@ -8,6 +8,7 @@ All commands run from the repository root. `K=.secrets/kubeconfigs`.
 make tools-runtime tools-static
 make host-sysctl                 # prints; SUDO_OK=1 applies
 make preflight
+make control && make verify              # optional stop: the control cluster alone
 make phase1 && make verify-phase1 && make resources
 make phase2 && make host-routes && make verify-phase2 && make resources
 make phase3 && make verify-phase3 && make resources
@@ -15,8 +16,26 @@ make phase4 && make verify-phase4 && make resources
 make phase5 && make verify-phase5 && make resources
 ```
 
-`make up` does all five in one go. A failed step prints `FAILED at step: <name>`; fix the cause and run
+`make up` builds to `UP_PHASE` (5) in one go. A failed step prints `FAILED at step: <name>`; fix the cause and run
 the same target again.
+
+## Choosing clusters
+
+`ENABLED_CLUSTERS` in `config/klu.env` lists the clusters to create; the same name as an environment
+variable, or `bootstrap/up.sh --clusters`, overrides it for one run and is recorded in
+`.state/enabled-clusters` for the commands that follow.
+
+```bash
+make control                                   # no workload cluster
+make up ENABLED_CLUSTERS="workload-01"         # one cluster; stops at phase 2 (phases 3-5 need shared-services)
+make up                                        # back to the list in config/klu.env
+make up ENABLED_CLUSTERS="shared-services workload-01"   # Flux deletes workload-02
+```
+
+Removing a cluster is `make up` with a shorter list: its `<cluster>-cluster` Kustomization switches to the
+placeholder path and Flux prunes the `Cluster` object. `shared-services` cannot be dropped from a fleet at
+phase 3 or above; `make down-clusters` first. A cluster's Vault auth mount `k8s-<cluster>` stays in Vault
+after the cluster is gone and is reused when it comes back.
 
 ## Changing the fleet
 
@@ -29,7 +48,21 @@ kubectl --kubeconfig $K/mgmt -n fleet describe kustomization workload-01-cilium-
 ```
 
 Changing a value in `config/klu.env` or a control-plane endpoint: `make vars-sync` (it requests a
-reconciliation of every Kustomization when `klu-vars` changes).
+reconciliation of every Kustomization when `klu-vars` changes). `LB_MODE` and `ROUTING_MODE` are the
+exception: `make down`, then `make up`.
+
+## Diagnosing with korb
+
+`make diagnose` runs [korb](../korb) read-only against the control cluster and every enabled cluster;
+`make diagnose CLUSTER=workload-01` against one. It needs korb installed in its checkout
+(`make venv` in `KORB_DIR`, default `../korb`) or `KORB_BIN` pointing at the binary. The generated
+`korb.json` and values files are in `.state/korb/`; the rules come from korb's `builtin` and `fleet`
+layers, and `korb/layers/klu` replaces their fixes with klu's own commands.
+
+On `klu-mgmt` korb reports Flux objects that failed (and, at low severity, the ones that only wait for
+a dependency), clusters without a control plane and machines that are not Running. On a workload
+cluster it reports nodes that are not Ready, BGP sessions that are not established and DaemonSets with
+unready pods (`cilium`, `klu-lb-routes`).
 
 ## Where things wait
 
@@ -51,11 +84,20 @@ docker exec klu-frr vtysh -c 'show bgp summary'
 docker exec klu-frr vtysh -c 'show ip route bgp'
 KUBECONFIG=$K/workload-01 cilium bgp peers
 docker stop klu-frr              # sessions drop after the 9 s hold time; LB IPs become unreachable across clusters
+                                 # native mode: pods on different nodes lose each other too; make diagnose names the sessions
 docker start klu-frr             # sessions re-establish without manual steps; make verify-phase2 passes again
 ```
 
 With graceful restart the Cilium side keeps its routes for 120 s. While FRR is down the mesh control plane
 (which rides on LoadBalancer IPs) is partitioned too: `cilium clustermesh status` degrades.
+
+**Native routing through FRR** (`ROUTING_MODE=native`).
+
+```bash
+docker exec klu-frr vtysh -c 'show ip route 10.12.0.0/16 longer-prefixes'   # one BGP route per node of workload-01
+docker exec workload-01-<node> ip route show 10.8.0.0/13                     # via 10.250.128.3
+kubectl --kubeconfig $K/workload-01 -n kube-system get configmap cilium-config -o jsonpath='{.data.routing-mode}'
+```
 
 **The static route is what carries traffic** (bgp mode).
 
@@ -63,7 +105,7 @@ With graceful restart the Cilium side keeps its routes for 120 s. While FRR is d
 docker exec workload-01-<node> ip route del 10.251.0.0/16     # sessions stay Established, the LB IP of another cluster stops answering
 ```
 
-`klu-lb-routes` puts the route back within 30 seconds.
+`klu-lb-routes` puts the route back within 30 seconds. The same holds for `10.8.0.0/13` in native mode.
 
 **Global service and affinity.**
 
@@ -123,6 +165,11 @@ their `io.x-k8s.kind.cluster` label, and never runs a prune command.
 
 Where a build is most likely to go wrong. Each item names the command that shows the cause.
 
+0. **Pods on different nodes cannot reach each other** (native mode). Check, in order: the BGP session
+   (`docker exec klu-frr vtysh -c 'show bgp summary'`), the pod routes on FRR (`show ip route bgp`), the node
+   route (`docker exec <node> ip route show 10.8.0.0/13`), then whether the host drops bridged traffic
+   between containers (`sudo iptables -L FORWARD -v` on the host). If pods resolve no names with
+   `BPF_HOST_ROUTING=true`, that is Docker's embedded resolver being bypassed: set it back to `false`.
 1. **Reaching child API servers from `klu-mgmt` pods.** Flux talks to `https://<cluster>-lb IP:6443` from
    the kindnet pod network. `kubectl -n fleet describe helmrelease workload-01-cilium`.
 2. **containerd mirror path in Cluster API nodes.** The ClusterClass writes `hosts.toml` files under

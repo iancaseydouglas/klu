@@ -13,3 +13,6 @@ which check failed and what the diagnostics showed.
 | [0005](0005-vault-auth-audience-and-hubble-issuer.md) | Vault roles bind audience `vault`; Hubble has its own ClusterIssuer |
 | [0006](0006-ca-distribution.md) | CA bundles travel through `klu-vars`, not through per-cluster seeding |
 | [0007](0007-registry-cache-survives-down.md) | `make down` keeps the registry cache volume |
+| [0008](0008-clusters-are-switches-and-phase-zero.md) | Clusters are switches (`ENABLED_CLUSTERS`); phase 0 is the control cluster alone |
+| [0009](0009-native-routing-through-frr.md) | Native routing through FRR is the default; VXLAN is a switch (`ROUTING_MODE`) |
+| [0010](0010-korb-diagnoses-the-fleet.md) | korb diagnoses the fleet (`make diagnose`) |

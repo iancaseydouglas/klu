@@ -22,13 +22,14 @@ One command sets up Cluster API, GitOps, a service mesh, BGP, Vault PKI and flee
 - **Composable and driven by config:** each part (networking, secrets, PKI, observability) is a separate building block. You describe the fleet in config, and klu builds it, so you can add, remove or change parts without rewriting the platform.
 - **GitOps without GitHub:** Flux configures every cluster from OCI artifacts in a local registry, so nothing depends on GitHub or the internet.
 - **Cilium ClusterMesh:** pods connect directly across clusters, and services can be global.
-- **BGP peering:** the clusters peer with a router container that advertises service IPs, just as a top-of-rack switch would.
+- **Control cluster first, clusters opt-in:** `make control` brings up only the control cluster with Cluster API and Flux. Which workload clusters exist is one config value (`ENABLED_CLUSTERS`) or one parameter.
+- **BGP peering and native routing:** every node peers with a router container, just as it would with a top-of-rack switch. The router learns pod and service routes over BGP and carries pod traffic between nodes and clusters without a tunnel. Cilium replaces kube-proxy and masquerades in eBPF. VXLAN is one switch away.
 - **Vault as the root of trust:** a three-node Raft cluster is auto-unsealed through Transit and set up with no manual steps. It provides PKI and secrets for the whole fleet.
 - **Per-cluster auth:** in each cluster, cert-manager and External Secrets log in to Vault through that cluster's own Kubernetes auth.
 - **Central observability:** a VictoriaMetrics/Grafana hub collects metrics and Hubble flow data from every cluster over TLS issued by Vault.
 
 
-Day-two procedures and demos are in [docs/runbook.md](docs/runbook.md).
+Day-two procedures and demos are in [docs/runbook.md](docs/runbook.md). [korb](../korb) diagnoses the fleet: `make diagnose`.
 
 ## Topology
 
@@ -48,14 +49,34 @@ container in front of its API server.
 
 All containers sit on one Docker bridge network `kind` (`10.250.0.0/16`, dynamic addresses only from
 `10.250.0.0/17`). `klu-zot` is `10.250.128.2:5000`, `klu-frr` (AS 65000) is `10.250.128.3`.
-Every number lives in `config/klu.env`; a static test fails if any manifest disagrees with it.
+All pod CIDRs sit inside `POD_SUPERNET` (`10.8.0.0/13`). Every number lives in `config/klu.env`; a static test
+fails if any manifest disagrees with it.
 
 ## Prerequisites
 
-- Windows 11 with WSL2, a distro with **systemd enabled** and **Docker Engine installed inside the distro**.
-  Docker Desktop is not supported: its VM hides container IPs from WSL, which breaks node routes, host
-  routes and every direct-IP assumption. `make preflight` detects it and fails.
-- About 19 GiB steady state, 26 GiB during bring-up. `%UserProfile%\.wslconfig`:
+klu runs on **Windows 11 with WSL2** and on **native Linux** (Debian 12 or later and its derivatives).
+`make preflight` detects which one it is on.
+
+Both:
+
+- **Docker Engine** on the host itself, with your user in the `docker` group. Docker Desktop is not
+  supported: its VM hides container IPs from the host, which breaks node routes, host routes and every
+  direct-IP assumption. `make preflight` detects it and fails.
+- cgroup v2 and a kernel of 5.10 or later with the Cilium options (preflight lists any that are missing).
+- About 19 GiB steady state and 26 GiB during bring-up for the full fleet. Preflight requires 30 GiB
+  available memory and 60 GB free on Docker's data root (`MIN_MEM_GIB`, `MIN_DISK_GB` in `config/klu.env`).
+  The control cluster alone, or one workload cluster, needs far less: lower both values to match.
+- Sysctls: `make host-sysctl` prints the commands and applies them only with `SUDO_OK=1`.
+- Tools: `make tools-runtime` (kubectl, kind, clusterctl, cilium) and `make tools-static` (helm, flux,
+  kustomize, kubeconform, yq, shellcheck, yamllint, gitleaks, bats) install pinned, checksum-verified
+  binaries into `.bin/`. Also needed from the distribution:
+  `sudo apt install jq openssl curl git python3 python3-yaml`.
+
+WSL2 only:
+
+- A distro with **systemd enabled** (`systemd=true` under `[boot]` in `/etc/wsl.conf`) and Docker Engine
+  installed inside the distro.
+- `%UserProfile%\.wslconfig`:
 
   ```
   [wsl2]
@@ -68,23 +89,28 @@ Every number lives in `config/klu.env`; a static test fails if any manifest disa
   sparseVhd=true
   ```
 
-  Then `wsl --shutdown`, wait a few seconds, start the distro again. Preflight requires 30 GiB available
-  memory and 60 GB free on Docker's data root (`MIN_MEM_GIB`, `MIN_DISK_GB` override both).
-- Sysctls: `make host-sysctl` prints the commands and applies them only with `SUDO_OK=1`.
-- Tools: `make tools-runtime` (kubectl, kind, clusterctl, cilium) and `make tools-static` (helm, flux,
-  kustomize, kubeconform, yq, shellcheck, yamllint, gitleaks, bats) install pinned, checksum-verified
-  binaries into `.bin/`. Also needed from the distro: `jq`, `openssl`, `curl`, `git`, `python3` with PyYAML.
+  Then `wsl --shutdown`, wait a few seconds, start the distro again.
 - Custom kernel: if preflight reports a missing Cilium kernel option, build a WSL kernel with it and point
   `kernel=` in `.wslconfig` at the image; options reported as `=m` go into `loadKernelModules=`.
+
+Native Linux only:
+
+- Install Docker Engine from Docker's apt repository (`docker-ce`), not Docker Desktop for Linux.
+- Kernel options reported as `=m` are loaded with `modprobe`; list them in `/etc/modules-load.d/klu.conf`
+  to keep them across reboots.
+- A host firewall that filters the `FORWARD` chain or bridged traffic (`br_netfilter`) must let containers
+  on the `kind` bridge talk to each other with pod and LoadBalancer addresses.
 
 ## Use
 
 ```bash
 make preflight        # read-only host checks
-make up               # phases 1-5; or one at a time: make phase1 ... make phase5
-make host-routes      # bgp mode: WSL route to the LoadBalancer range (sudo, asks first)
+make control          # the control cluster only: registry, kind, Cluster API, Flux
+make up               # up to UP_PHASE with ENABLED_CLUSTERS; or one phase at a time: make phase1 ... make phase5
+make host-routes      # bgp mode: host route to the LoadBalancer range (sudo, asks first)
 make verify           # live acceptance checks for the phase that is up
 make doctor           # containers, clusters, Flux objects at a glance
+make diagnose         # korb findings for the control cluster and every enabled cluster
 make down             # remove everything (the registry cache volume is kept; PURGE_CACHE=1 drops it)
 ```
 
@@ -98,11 +124,47 @@ kubectl --kubeconfig .secrets/kubeconfigs/workload-01 get nodes
 
 | Phase | Adds | Gate |
 |---|---|---|
-| 1 | network, Zot, `klu-mgmt`, Cluster API, Flux, `workload-01` with Cilium | `make verify-phase1` |
-| 2 | FRR + BGP, `shared-services`, `workload-02`, ClusterMesh, demo workloads | `make verify-phase2` |
+| 0 | network, Zot, `klu-mgmt`, Cluster API, Flux: the control cluster, no workload cluster | `make verify` |
+| 1 | FRR, `workload-01` with Cilium, its BGP peering and node routes | `make verify-phase1` |
+| 2 | the other enabled clusters, ClusterMesh, demo workloads | `make verify-phase2` |
 | 3 | Transit Vault, HA Vault, PKI, per-cluster Kubernetes auth | `make verify-phase3` |
 | 4 | cert-manager and External Secrets in every cluster | `make verify-phase4` |
 | 5 | VictoriaMetrics + Grafana hub, vmagent spokes, Hubble relay on Vault certificates | `make verify-phase5` |
+
+## Configuration
+
+Every option of a bring-up is a value in `config/klu.env`. An environment variable of the same name
+overrides the file for one run, so `make up ENABLED_CLUSTERS="workload-01"` and
+`ROUTING_MODE=vxlan make up` both work; `bootstrap/up.sh` also takes `--phase`, `--clusters` and
+`--control-only`. `make up` records the phase, the enabled clusters and both modes in `.state/`, and every
+later command (`verify`, `vars-sync`, `doctor`, `diagnose`) uses the recorded values.
+
+| Value | Default | Meaning |
+|---|---|---|
+| `UP_PHASE` | `5` | the phase `make up` builds to; `0` is the control cluster only |
+| `ENABLED_CLUSTERS` | all three | the clusters to create, a subset of `CLUSTERS`; `none` or empty for no cluster |
+| `LB_MODE` | `bgp` | `bgp` or `l2`: how LoadBalancer IPs are reached |
+| `ROUTING_MODE` | `native` | `native` (pod routes over BGP through FRR, no tunnel) or `vxlan` |
+| `AUTO_DIRECT_NODE_ROUTES` | `false` | native mode: `true` lets Cilium install node-to-node pod routes itself and leaves FRR only the traffic between clusters |
+| `BPF_MASQUERADE` | `true` | native mode: masquerade in eBPF instead of iptables |
+| `BPF_HOST_ROUTING` | `false` | native mode: `true` also bypasses netfilter in the node; see below before turning it on |
+| `HOST_ROUTES` | `0` | `1` applies the host route at the end of `make up` (sudo, asks first) |
+| `MIN_MEM_GIB`, `MIN_DISK_GB` | `30`, `60` | what preflight requires |
+| `T_NODE`, `T_ROLLOUT`, `T_CLUSTER`, `T_FLUX`, `T_SHORT` | seconds | wait budgets |
+| `KORB_DIR` | `../korb` | the korb checkout `make diagnose` uses |
+
+The address plan (`CLUSTERS`, CIDRs, ASNs, reserved IPs) is in the same file. A cluster named in
+`CLUSTERS` is defined; only the ones in `ENABLED_CLUSTERS` are created. Dropping a cluster from
+`ENABLED_CLUSTERS` and running `make up` deletes it. Phases 3 to 5 need `shared-services` (Vault and
+the observability hub live there); without it `make up` stops at phase 2. `LB_MODE` and `ROUTING_MODE`
+are fixed when the fleet is built; changing either means `make down` first.
+
+```bash
+make control                                  # control cluster, nothing else
+make up ENABLED_CLUSTERS="workload-01"        # add one cluster (phases 1-2)
+make up                                       # the whole fleet from config/klu.env
+make up ENABLED_CLUSTERS="shared-services workload-01"   # workload-02 is deleted again
+```
 
 After each phase save `make resources` output; it lands in `docs/measured/phase-N.txt` and replaces the
 estimates in the spec with measurements.
@@ -119,27 +181,60 @@ estimates in the spec with measurements.
 - **Phases** are directories: `klu-root` applies `klu-fleet`, whose path is
   `clusters/local/mgmt/phase${KLU_PHASE}`; each cluster gets a `<cluster>-stack` Kustomization whose path
   is `clusters/local/stack/phase${KLU_PHASE}` and which is instantiated with `CLUSTER=<name>`.
+- **Clusters are switches.** Each defined cluster has a `<cluster>-cluster` Kustomization whose path is
+  `clusters/local/${CLUSTER_DIR_<CLUSTER>}`: the cluster's own directory when it is enabled, an empty
+  placeholder (`clusters/local/disabled`) when it is not. Flux prunes a cluster that is switched off.
 - **Runtime inputs.** `bootstrap/vars-sync.sh` writes the ConfigMaps `klu-vars` and `klu-vars-<cluster>`
-  (phase, LB mode, reserved IPs, control-plane endpoints, CA bundles). They are the only values that are
+  (phase, enabled clusters, LB and routing mode, reserved IPs, control-plane endpoints, CA bundles). They are the only values that are
   not in git, and Flux substitutes them at apply time.
 - **Host-side steps** that cannot be declarative are scripts: seeding the CAs, initialising and unsealing
   the Transit Vault, bootstrapping the HA Vault, onboarding each cluster's Kubernetes auth. Flux waits
   for them through gate Kustomizations (for example `<cluster>-vault-onboarded`).
 
-## BGP, stated honestly
+## BGP and routing, stated honestly
 
-Cilium's BGP Control Plane advertises routes; it does not program the datapath. Every node of every
-cluster peers with FRR and advertises its Pod CIDR and LoadBalancer IPs, and FRR installs the `/32`s. That
-alone does not make a LoadBalancer IP reachable from another cluster, because nodes send unknown
-destinations to the Docker bridge gateway, not to FRR. Reachability is made real by one static route per
-node, `10.251.0.0/16 via 10.250.128.3`, maintained by the `klu-lb-routes` DaemonSet. BGP here demonstrates
-route exchange, ECMP and failover; the node routes carry the traffic. Pod-to-pod traffic across clusters
-uses ClusterMesh over VXLAN and never depends on BGP.
+Cilium's BGP Control Plane advertises routes; it does not install the routes it learns. Two Cilium nodes
+that peer with each other gain nothing, so a node-to-node BGP mesh cannot carry pod traffic. What can is a
+router that holds the routes, which is how a real fabric works: nodes send to the top-of-rack switch, and
+the switch knows every pod CIDR from BGP.
 
-`LB_MODE=l2 make up` is the fallback: the pools move into the bridge subnet (`10.250.200.0/24`), Cilium L2
-announcements answer ARP, and `klu-lb-routes` is not deployed. BGP sessions stay up but stop carrying
-traffic. The mode is fixed when the fleet is built (reserved IPs and certificate SANs depend on it);
-switching means `make down` first.
+`klu-frr` is that switch. Every node of every cluster peers with it and advertises its pod CIDR and its
+LoadBalancer IPs; FRR installs them. Nodes send unknown destinations to the Docker bridge gateway, not to
+FRR, so each node also carries static routes via `10.250.128.3`, maintained by the `klu-lb-routes`
+DaemonSet:
+
+| Route on every node | Present when | Carries |
+|---|---|---|
+| `10.251.0.0/16` | `LB_MODE=bgp` | LoadBalancer IPs of every cluster |
+| `10.8.0.0/13` | `ROUTING_MODE=native` | pod traffic to other nodes and other clusters |
+
+**`ROUTING_MODE=native` (default).** Cilium runs `routingMode: native` with `ipv4NativeRoutingCIDR` set to
+the pod supernet. A packet for a pod on another node goes node, FRR, node, unencapsulated and with its pod
+source address, inside one cluster and across clusters, so ClusterMesh needs no tunnel either. There is no
+kube-proxy, service load-balancing is eBPF, and masquerading is eBPF (`bpf.masquerade`). FRR is in the
+data path: stop it and pods on different nodes lose each other until it is back. Set
+`AUTO_DIRECT_NODE_ROUTES=true` to let Cilium install direct routes between the nodes of a cluster (they
+share one L2 segment); FRR then carries only traffic between clusters.
+
+**What "no iptables" means here.** kube-proxy and its chains are gone and Cilium's NAT is eBPF, but nodes
+are not free of iptables: Cilium still installs a few rules of its own, and by default forwarded packets
+still pass through the node's netfilter hooks (`bpf.hostLegacyRouting: true`). `BPF_HOST_ROUTING=true`
+removes that last step, and on Docker-container nodes it breaks DNS: CoreDNS forwards to Docker's
+embedded resolver through a DNAT rule that eBPF host routing skips (cilium/cilium#32489). Turn it on only
+together with a fixed CoreDNS forwarder. The kind control cluster runs kindnet and kube-proxy; it has one
+node and no workloads of its own.
+
+**`ROUTING_MODE=vxlan`.** Pod traffic between nodes and clusters is VXLAN-encapsulated and never depends
+on BGP or FRR; BGP then only demonstrates route exchange, ECMP and failover for LoadBalancer IPs.
+
+**`LB_MODE=l2`** is the fallback for a host where routing through FRR does not work:
+`LB_MODE=l2 ROUTING_MODE=vxlan make up`. The pools move into the bridge subnet (`10.250.200.0/24`), Cilium
+L2 announcements answer ARP, and `klu-lb-routes` is not deployed. BGP sessions stay up but carry no
+traffic. Native routing needs `LB_MODE=bgp`.
+
+Native routing has passed the static gates only. The first live `make phase1 && make verify-phase1` is the
+real test; if it fails, record what the checks showed in `docs/decisions/` and build with
+`ROUTING_MODE=vxlan`.
 
 ## Reboot means rebuild
 
@@ -148,7 +243,7 @@ them on every start. After a host or WSL restart the control-plane endpoints and
 change and nothing repairs that. Run `make down && make up`; with a warm registry cache the target is
 20 minutes. Faster paths:
 
-- `make down-clusters` then `make up`: only the three Cluster API clusters are rebuilt. shared-services
+- `make down-clusters` then `make up`: only the Cluster API clusters are rebuilt. shared-services
   gets a fresh Vault; the Transit key survives.
 - `make recover`: only if the `klu-mgmt` node container alone restarted. It re-exports the kubeconfig,
   unseals the Transit Vault and re-syncs the variables.
@@ -171,6 +266,8 @@ Lab only. Each of these is a decision, not an oversight:
 - A long-lived token-reviewer ServiceAccount token per cluster (alternative: client JWT as reviewer).
 - Plain HTTP to the registry inside the bridge network; the registry is published only on `127.0.0.1`.
 - BGP without MD5; FRR runs with `NET_ADMIN`, `NET_RAW` and `SYS_ADMIN`.
+- One FRR container forwards all pod traffic between nodes in native mode: a single point of failure and
+  an extra hop, as a single top-of-rack switch would be.
 - `klu-lb-routes` runs on the host network with `NET_ADMIN` (all other capabilities dropped, read-only
   root filesystem, image pinned by digest).
 - One control-plane replica per cluster; one replica of the Cilium operator and of clustermesh-apiserver.
@@ -180,7 +277,8 @@ Lab only. Each of these is a decision, not an oversight:
 ## Static validation
 
 `make static` needs no Docker. It runs yamllint, shellcheck, `kustomize build` on every kustomization, an
-offline model of the Flux tree for every phase and both LB modes (`tests/static/fleet.py`), `helm template`
+offline model of the Flux tree for every phase from 0 to 5, both LB modes, both routing modes and a
+one-cluster fleet (`tests/static/fleet.py`), `helm template`
 for every HelmRelease with its merged values, `kubeconform -strict` against schemas generated from the
 pinned CRDs, the dependency-graph rules, the address-plan and version-agreement tests, the artifact and
 secret-handling rules, the bats tests of the scripts (with PATH-shimmed tools) and gitleaks on the tree and
@@ -190,11 +288,12 @@ the history. It needs network access the first time to fetch the pinned charts a
 ## Layout
 
 ```
-config/            address plan, version pins, tool and chart locks, kind, Zot, FRR, containerd mirrors
+config/            klu.env (bring-up options and address plan), version pins, tool and chart locks, kind, Zot, FRR, containerd mirrors
 bootstrap/         host-side scripts (lib/common.sh is sourced by all of them)
 cluster-classes/   ClusterClass docker-base and its templates
-clusters/local/    mgmt entry points and phases, the per-cluster stack, one directory per cluster
+clusters/local/    mgmt entry points, phases and cluster switches, the per-cluster stack, one directory per cluster
 infrastructure/    what the stack applies: Helm releases and manifests per component
+korb/              klu's korb layer: fixes that name klu's own commands
 tests/             static gates, bats tests, fixtures
 docs/              SPEC, decisions, runbook, measured resource snapshots
 ```

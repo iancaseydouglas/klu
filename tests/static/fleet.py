@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Offline model of what Flux does with this repository.
 
-  fleet.py render --phase N --out DIR [--mode bgp|l2] [--charts DIR]
+  fleet.py render --phase N --out DIR [--mode bgp|l2] [--routing native|vxlan] [--clusters "a b"] [--charts DIR]
 
 Starts at clusters/local/mgmt/flux, builds every Flux Kustomization path with `kustomize build`,
 applies postBuild substitution from tests/fixtures/vars.env (an unknown ${VAR} is an error) and
 follows child Kustomizations. Writes DIR/<target>/<owner>.yaml per Kustomization, DIR/graph.json
 (objects, dependsOn, targets) and, when --charts is given, renders every HelmRelease with its
-merged values into DIR/<target>/helm-<name>.yaml.
+merged values into DIR/<target>/helm-<name>.yaml. Phase 0 is the control cluster alone; --clusters
+limits the fleet to a subset the way ENABLED_CLUSTERS does; l2 implies vxlan.
 """
 import argparse
 import base64
@@ -30,19 +31,25 @@ CLUSTER_SCOPED = {"Namespace", "ClusterRole", "ClusterRoleBinding", "CustomResou
                   "MutatingWebhookConfiguration", "ValidatingWebhookConfiguration", "APIService"}
 L2_OVERRIDES = {
     "klu-vars": {"LB_MODE": "l2", "L2_ENABLED": "true", "VAULT_LB_IP": "10.250.200.20", "VM_LB_IP": "10.250.200.30",
-                 "GRAFANA_LB_IP": "10.250.200.31", "MESH_IP_SHARED_SERVICES": "10.250.200.10",
-                 "MESH_IP_WORKLOAD_01": "10.250.200.74", "MESH_IP_WORKLOAD_02": "10.250.200.138"},
+                 "GRAFANA_LB_IP": "10.250.200.31", "NODE_ROUTE_CIDRS": ""},
     "klu-vars-shared-services": {"LB_POOL_CIDR": "10.250.200.0/26", "MESH_LB_IP": "10.250.200.10", "ECHO_LB_IP": "10.250.200.50"},
     "klu-vars-workload-01": {"LB_POOL_CIDR": "10.250.200.64/26", "MESH_LB_IP": "10.250.200.74", "ECHO_LB_IP": "10.250.200.114"},
     "klu-vars-workload-02": {"LB_POOL_CIDR": "10.250.200.128/26", "MESH_LB_IP": "10.250.200.138", "ECHO_LB_IP": "10.250.200.178"},
 }
 
 
+VXLAN_OVERRIDES = {"ROUTING_MODE": "vxlan", "CILIUM_ROUTING_MODE": "tunnel", "NATIVE_ROUTING_CIDR": "",
+                   "AUTO_DIRECT_NODE_ROUTES": "false", "BPF_MASQUERADE": "false", "BPF_HOST_LEGACY_ROUTING": "false",
+                   "NODE_ROUTE_CIDRS": "10.251.0.0/16"}
+CLUSTERS = ("shared-services", "workload-01", "workload-02")
+PHASE1_CLUSTERS = ("workload-01",)
+
+
 class Failure(Exception):
     pass
 
 
-def load_fixtures(path, phase, mode):
+def load_fixtures(path, phase, mode, routing="native", clusters=None):
     maps = {}
     with open(path, encoding="utf-8") as fh:
         for line in fh:
@@ -53,9 +60,17 @@ def load_fixtures(path, phase, mode):
             key, value = kv.split("=", 1)
             maps.setdefault(name, {})[key] = value
     maps["klu-vars"]["KLU_PHASE"] = str(phase)
+    if mode == "l2" or routing == "vxlan":
+        maps["klu-vars"].update(VXLAN_OVERRIDES)
     if mode == "l2":
         for name, over in L2_OVERRIDES.items():
             maps[name].update(over)
+    enabled = CLUSTERS if clusters is None else tuple(clusters)
+    present = [c for c in CLUSTERS if c in enabled and phase >= 1 and (phase >= 2 or c in PHASE1_CLUSTERS)]
+    for c in CLUSTERS:
+        maps["klu-vars"]["CLUSTER_DIR_" + c.upper().replace("-", "_")] = c if c in present else "disabled"
+    maps["klu-vars"]["MESH_CLUSTERS"] = "[%s]" % ", ".join(
+        "{name: %s, port: 2379, ips: [%s]}" % (c, maps["klu-vars-" + c]["MESH_LB_IP"]) for c in present)
     return maps
 
 
@@ -276,8 +291,8 @@ def images_of(doc):
     return found
 
 
-def render(phase, mode, out, charts):
-    fixtures = load_fixtures(os.path.join(ROOT, "tests/fixtures/vars.env"), phase, mode)
+def render(phase, mode, out, charts, routing="native", clusters=None):
+    fixtures = load_fixtures(os.path.join(ROOT, "tests/fixtures/vars.env"), phase, mode, routing, clusters)
     state = {"objects": [], "kustomizations": {}, "helmreleases": {}}
     expand("bootstrap", "clusters/local/mgmt/flux", None, "mgmt", None, fixtures, state)
     os.makedirs(out, exist_ok=True)
@@ -289,6 +304,7 @@ def render(phase, mode, out, charts):
     graph = {
         "phase": phase,
         "mode": mode,
+        "routing": fixtures["klu-vars"]["ROUTING_MODE"],
         "kustomizations": {k: {x: v[x] for x in ("owner", "target", "path", "dependsOn")} | {
             "wait": v["spec"].get("wait", False),
             "healthChecks": len(v["spec"].get("healthChecks") or []),
@@ -321,13 +337,16 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("render")
-    r.add_argument("--phase", type=int, required=True, choices=range(1, 6))
+    r.add_argument("--phase", type=int, required=True, choices=range(0, 6))
     r.add_argument("--mode", default="bgp", choices=["bgp", "l2"])
+    r.add_argument("--routing", default="native", choices=["native", "vxlan"])
+    r.add_argument("--clusters")
     r.add_argument("--out", required=True)
     r.add_argument("--charts")
     args = parser.parse_args(argv)
     try:
-        graph = render(args.phase, args.mode, args.out, args.charts)
+        graph = render(args.phase, args.mode, args.out, args.charts, args.routing,
+                       None if args.clusters is None else args.clusters.split())
     except Failure as err:
         print("FAIL: %s" % err)
         return 1

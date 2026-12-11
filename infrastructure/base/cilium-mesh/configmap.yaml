@@ -20,16 +20,4 @@ data:
             method: helm
       config:
         enabled: true
-        clusters:
-          - name: shared-services
-            port: 2379
-            ips:
-              - ${MESH_IP_SHARED_SERVICES}
-          - name: workload-01
-            port: 2379
-            ips:
-              - ${MESH_IP_WORKLOAD_01}
-          - name: workload-02
-            port: 2379
-            ips:
-              - ${MESH_IP_WORKLOAD_02}
+        clusters: ${MESH_CLUSTERS}

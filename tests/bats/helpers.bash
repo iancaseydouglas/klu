@@ -28,7 +28,7 @@ SHIM
   export KLU_STATE_DIR="$BATS_TEST_TMPDIR/.state"
   export KLU_SECRETS_DIR="$BATS_TEST_TMPDIR/.secrets"
   export PATH="$SHIM_DIR:$PATH"
-  unset LB_MODE SUDO_OK HOST_ROUTES
+  unset LB_MODE SUDO_OK HOST_ROUTES ROUTING_MODE ENABLED_CLUSTERS UP_PHASE CLUSTERS
 }
 
 # mutations: the recorded commands that change state

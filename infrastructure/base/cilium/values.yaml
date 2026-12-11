@@ -1,8 +1,13 @@
 kubeProxyReplacement: true
 ipam:
   mode: kubernetes
-routingMode: tunnel
+routingMode: ${CILIUM_ROUTING_MODE}
 tunnelProtocol: vxlan
+ipv4NativeRoutingCIDR: "${NATIVE_ROUTING_CIDR}"
+autoDirectNodeRoutes: ${AUTO_DIRECT_NODE_ROUTES}
+bpf:
+  masquerade: ${BPF_MASQUERADE}
+  hostLegacyRouting: ${BPF_HOST_LEGACY_ROUTING}
 devices: eth0
 bgpControlPlane:
   enabled: true

@@ -114,7 +114,7 @@ main() {
         return 0
         ;;
       --phase)
-        [[ $# -ge 2 ]] || die "--phase needs a value (1-5)"
+        [[ $# -ge 2 ]] || die "--phase needs a value (0-5)"
         phase=$2
         shift 2
         ;;
@@ -123,7 +123,7 @@ main() {
   done
   need docker kubectl openssl base64
   phase="${phase:-$(current_phase)}"
-  valid_phase "$phase" || die "no phase recorded in .state/phase and none given: use --phase 1..5"
+  valid_phase "$phase" || die "no phase recorded in .state/phase and none given: use --phase 0..5"
   ensure_private_dir "$SECRETS_DIR"
 
   seed_cilium_ca
