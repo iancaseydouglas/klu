@@ -1,0 +1,57 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ${CLUSTER}-cert-manager
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/cert-manager
+  targetNamespace: fleet
+  wait: true
+  dependsOn:
+    - name: ${CLUSTER}-cilium-ready
+  postBuild:
+    substitute:
+      CLUSTER: ${CLUSTER}
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars
+      - kind: ConfigMap
+        name: klu-vars-${CLUSTER}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ${CLUSTER}-cert-manager-config
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/cert-manager-config
+  wait: true
+  kubeConfig:
+    secretRef:
+      name: ${CLUSTER}-kubeconfig
+  dependsOn:
+    - name: ${CLUSTER}-cert-manager
+    - name: ${CLUSTER}-vault-onboarded
+    - name: ${CLUSTER}-demo
+  postBuild:
+    substitute:
+      CLUSTER: ${CLUSTER}
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars
+      - kind: ConfigMap
+        name: klu-vars-${CLUSTER}

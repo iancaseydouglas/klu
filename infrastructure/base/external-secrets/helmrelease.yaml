@@ -1,0 +1,32 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: ${CLUSTER}-external-secrets
+spec:
+  interval: 10m
+  timeout: 10m
+  releaseName: external-secrets
+  targetNamespace: external-secrets
+  storageNamespace: external-secrets
+  kubeConfig:
+    secretRef:
+      name: ${CLUSTER}-kubeconfig
+  chartRef:
+    kind: OCIRepository
+    name: chart-external-secrets
+  install:
+    createNamespace: true
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: -1
+  values:
+    installCRDs: true
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
+    podAnnotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "8080"

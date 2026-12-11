@@ -1,0 +1,60 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ${CLUSTER}-cilium
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/cilium
+  targetNamespace: fleet
+  wait: true
+  dependsOn:
+    - name: ${CLUSTER}-cluster-ready
+  postBuild:
+    substitute:
+      CLUSTER: ${CLUSTER}
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars
+      - kind: ConfigMap
+        name: klu-vars-${CLUSTER}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ${CLUSTER}-cilium-ready
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/gate
+  targetNamespace: kube-system
+  wait: false
+  kubeConfig:
+    secretRef:
+      name: ${CLUSTER}-kubeconfig
+  dependsOn:
+    - name: ${CLUSTER}-cilium
+  postBuild:
+    substitute:
+      GATE: ${CLUSTER}-gate-cilium-ready
+  healthChecks:
+    - apiVersion: apps/v1
+      kind: DaemonSet
+      name: cilium
+      namespace: kube-system
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: cilium-operator
+      namespace: kube-system

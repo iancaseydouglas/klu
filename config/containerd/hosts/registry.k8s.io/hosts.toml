@@ -1,0 +1,5 @@
+server = "https://registry.k8s.io"
+
+[host."http://10.250.128.2:5000/v2/registry.k8s.io"]
+  capabilities = ["pull", "resolve"]
+  override_path = true

@@ -1,0 +1,56 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ${CLUSTER}-observability-spoke-config
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/observability-spoke-config
+  wait: true
+  kubeConfig:
+    secretRef:
+      name: ${CLUSTER}-kubeconfig
+  dependsOn:
+    - name: ${CLUSTER}-external-secrets-config
+    - name: shared-services-observability-hub-ready
+  postBuild:
+    substitute:
+      CLUSTER: ${CLUSTER}
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars
+      - kind: ConfigMap
+        name: klu-vars-${CLUSTER}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ${CLUSTER}-observability-spoke
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/observability-spoke
+  targetNamespace: fleet
+  wait: true
+  dependsOn:
+    - name: ${CLUSTER}-observability-spoke-config
+  postBuild:
+    substitute:
+      CLUSTER: ${CLUSTER}
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars
+      - kind: ConfigMap
+        name: klu-vars-${CLUSTER}

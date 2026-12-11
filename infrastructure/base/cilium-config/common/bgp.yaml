@@ -1,0 +1,61 @@
+apiVersion: cilium.io/v2
+kind: CiliumBGPClusterConfig
+metadata:
+  name: klu
+spec:
+  bgpInstances:
+    - name: klu
+      localASN: ${LOCAL_ASN}
+      peers:
+        - name: frr
+          peerAddress: ${FRR_IP}
+          peerASN: ${FRR_ASN}
+          peerConfigRef:
+            name: klu-frr
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPPeerConfig
+metadata:
+  name: klu-frr
+spec:
+  timers:
+    keepAliveTimeSeconds: 3
+    holdTimeSeconds: 9
+  gracefulRestart:
+    enabled: true
+    restartTimeSeconds: 120
+  families:
+    - afi: ipv4
+      safi: unicast
+      advertisements:
+        matchLabels:
+          advertise: klu-bgp
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPAdvertisement
+metadata:
+  name: klu-pod-cidr
+  labels:
+    advertise: klu-bgp
+spec:
+  advertisements:
+    - advertisementType: PodCIDR
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPAdvertisement
+metadata:
+  name: klu-lb-ips
+  labels:
+    advertise: klu-bgp
+spec:
+  advertisements:
+    - advertisementType: Service
+      service:
+        addresses:
+          - LoadBalancerIP
+      selector:
+        matchExpressions:
+          - key: klu.io/no-advertise
+            operator: NotIn
+            values:
+              - "true"

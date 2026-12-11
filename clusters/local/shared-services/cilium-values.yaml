@@ -1,0 +1,3 @@
+cluster:
+  name: shared-services
+  id: 1

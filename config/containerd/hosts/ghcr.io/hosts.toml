@@ -1,0 +1,5 @@
+server = "https://ghcr.io"
+
+[host."http://10.250.128.2:5000/v2/ghcr.io"]
+  capabilities = ["pull", "resolve"]
+  override_path = true

@@ -1,0 +1,32 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ${CLUSTER}-cluster-ready
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/gate
+  targetNamespace: fleet
+  wait: false
+  postBuild:
+    substitute:
+      GATE: ${CLUSTER}-gate-cluster-ready
+  healthChecks:
+    - apiVersion: cluster.x-k8s.io/v1beta2
+      kind: Cluster
+      name: ${CLUSTER}
+      namespace: fleet
+    - apiVersion: v1
+      kind: Secret
+      name: ${CLUSTER}-kubeconfig
+      namespace: fleet
+  healthCheckExprs:
+    - apiVersion: cluster.x-k8s.io/v1beta2
+      kind: Cluster
+      current: status.conditions.exists(c, c.type == 'ControlPlaneInitialized' && c.status == 'True')

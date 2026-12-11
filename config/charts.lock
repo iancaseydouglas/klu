@@ -1,0 +1,8 @@
+# name version repo sha256
+cilium 1.20.5 https://helm.cilium.io 0c7592eb75179ecf46dd3ec22145916f0164c4401214ea15afb5b230b1d11a21
+vault 0.35.0 https://helm.releases.hashicorp.com af113ee85a97e425dabd2c6a92f04cd46716a370c0dc4e66034d456647ada1de
+cert-manager v1.21.3 https://charts.jetstack.io 9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17
+external-secrets 2.15.0 https://charts.external-secrets.io ed94d41cc67e392ea45e370345eb491b0fdc21387f1aaaefcf8e2e6c85089e1d
+victoria-metrics-single 0.53.0 https://victoriametrics.github.io/helm-charts c45a0756bf0e263e72f1f8edb8bc07792ae7c1d68ffbe862443c96e00c4b494c
+victoria-metrics-agent 0.54.0 https://victoriametrics.github.io/helm-charts 0da5a75342cb125a2087de90ee6a22607bf1634d4b54f9442d92c8ce967d8099
+grafana 15.0.0 https://grafana-community.github.io/helm-charts 6c7555a09bdc366e56265f2a49c152b2cf2d180c707d88827865a36b7155dd55

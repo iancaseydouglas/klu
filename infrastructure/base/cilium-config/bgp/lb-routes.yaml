@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: klu-lb-routes
+  namespace: kube-system
+  labels:
+    app: klu-lb-routes
+spec:
+  selector:
+    matchLabels:
+      app: klu-lb-routes
+  template:
+    metadata:
+      labels:
+        app: klu-lb-routes
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      terminationGracePeriodSeconds: 5
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: routes
+          image: ${BUSYBOX_IMAGE}
+          env:
+            - name: ROUTE_PREFIX
+              value: "${LB_ROUTE_CIDR}"
+            - name: ROUTE_VIA
+              value: "${FRR_IP}"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              want="$ROUTE_PREFIX via $ROUTE_VIA "
+              while true; do
+                if ip route show | grep -qF "$want"; then
+                  echo "unchanged $ROUTE_PREFIX via $ROUTE_VIA"
+                elif ip route replace "$ROUTE_PREFIX" via "$ROUTE_VIA"; then
+                  echo "changed $ROUTE_PREFIX via $ROUTE_VIA"
+                else
+                  echo "error ip route replace $ROUTE_PREFIX via $ROUTE_VIA failed"
+                fi
+                sleep 30
+              done
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - ip route show | grep -qF "$ROUTE_PREFIX via $ROUTE_VIA "
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_ADMIN"]

@@ -1,0 +1,5 @@
+server = "https://registry-1.docker.io"
+
+[host."http://10.250.128.2:5000/v2/docker.io"]
+  capabilities = ["pull", "resolve"]
+  override_path = true

@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: klu-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-tokenreviewer
+  namespace: klu-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: klu-vault-tokenreviewer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: vault-tokenreviewer
+    namespace: klu-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vault-tokenreviewer-token
+  namespace: klu-system
+  annotations:
+    kubernetes.io/service-account.name: vault-tokenreviewer
+type: kubernetes.io/service-account-token
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: klu-verify
+  namespace: klu-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: klu-vault-ca
+  namespace: klu-system
+binaryData:
+  ca.crt: "${LAB_CA_B64}"
+  klu-root-ca.crt: "${PKI_ROOT_CA_B64}"

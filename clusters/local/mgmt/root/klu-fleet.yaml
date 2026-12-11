@@ -1,0 +1,19 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: klu-fleet
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 3m
+  prune: true
+  wait: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./clusters/local/mgmt/phase${KLU_PHASE}
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars

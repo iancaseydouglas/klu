@@ -1,0 +1,5 @@
+server = "https://quay.io"
+
+[host."http://10.250.128.2:5000/v2/quay.io"]
+  capabilities = ["pull", "resolve"]
+  override_path = true

@@ -1,0 +1,84 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: shared-services-observability-hub-config
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  prune: true
+  wait: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/observability-hub-config
+  kubeConfig:
+    secretRef:
+      name: shared-services-kubeconfig
+  dependsOn:
+    - name: shared-services-vault-ready
+    - name: shared-services-cert-manager-config
+    - name: shared-services-external-secrets-config
+    - name: shared-services-local-path
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: shared-services-observability-hub
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  prune: true
+  wait: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/observability-hub
+  targetNamespace: fleet
+  dependsOn:
+    - name: shared-services-observability-hub-config
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: shared-services-observability-hub-ready
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  prune: true
+  wait: false
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/gate
+  targetNamespace: observability
+  kubeConfig:
+    secretRef:
+      name: shared-services-kubeconfig
+  dependsOn:
+    - name: shared-services-observability-hub
+  postBuild:
+    substitute:
+      GATE: shared-services-gate-observability-hub-ready
+  healthChecks:
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      name: victoria-metrics
+      namespace: observability
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: grafana
+      namespace: observability

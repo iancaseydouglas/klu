@@ -1,0 +1,80 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: shared-services-grafana
+spec:
+  interval: 10m
+  timeout: 10m
+  releaseName: grafana
+  targetNamespace: observability
+  storageNamespace: observability
+  kubeConfig:
+    secretRef:
+      name: shared-services-kubeconfig
+  chartRef:
+    kind: OCIRepository
+    name: chart-grafana
+  install:
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: -1
+  values:
+    testFramework:
+      enabled: false
+    admin:
+      existingSecret: vm-auth
+      userKey: username
+      passwordKey: password
+    resources:
+      requests:
+        cpu: 20m
+        memory: 128Mi
+      limits:
+        memory: 384Mi
+    service:
+      type: LoadBalancer
+      port: 80
+      annotations:
+        lbipam.cilium.io/ips: "${GRAFANA_LB_IP}"
+    extraSecretMounts:
+      - name: vm-auth
+        secretName: vm-auth
+        mountPath: /etc/klu/vm-auth
+        readOnly: true
+    extraConfigmapMounts:
+      - name: klu-ca
+        configMap: klu-ca
+        mountPath: /etc/klu/ca
+        readOnly: true
+    datasources:
+      datasources.yaml:
+        apiVersion: 1
+        datasources:
+          - name: VictoriaMetrics
+            type: prometheus
+            access: proxy
+            url: https://${VM_LB_IP}:8428
+            isDefault: true
+            basicAuth: true
+            basicAuthUser: klu
+            jsonData:
+              tlsAuthWithCACert: true
+            secureJsonData:
+              basicAuthPassword: $__file{/etc/klu/vm-auth/password}
+              tlsCACert: $__file{/etc/klu/ca/pki-root.crt}
+    dashboardProviders:
+      dashboardproviders.yaml:
+        apiVersion: 1
+        providers:
+          - name: klu
+            orgId: 1
+            folder: klu
+            type: file
+            disableDeletion: true
+            editable: false
+            options:
+              path: /var/lib/grafana/dashboards/klu
+    dashboardsConfigMaps:
+      klu: klu-dashboards

@@ -1,0 +1,56 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ${CLUSTER}-vault-reviewer
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/vault-reviewer
+  wait: true
+  kubeConfig:
+    secretRef:
+      name: ${CLUSTER}-kubeconfig
+  dependsOn:
+    - name: ${CLUSTER}-cilium-ready
+  postBuild:
+    substitute:
+      CLUSTER: ${CLUSTER}
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars
+      - kind: ConfigMap
+        name: klu-vars-${CLUSTER}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ${CLUSTER}-vault-onboarded
+  namespace: fleet
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 30m
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./infrastructure/base/gate
+  targetNamespace: fleet
+  wait: false
+  dependsOn:
+    - name: ${CLUSTER}-vault-reviewer
+    - name: shared-services-vault-ready
+  postBuild:
+    substitute:
+      GATE: ${CLUSTER}-gate-vault-onboarded
+  healthChecks:
+    - apiVersion: v1
+      kind: ConfigMap
+      name: vault-onboarded-${CLUSTER}
+      namespace: fleet

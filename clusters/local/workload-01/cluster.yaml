@@ -1,0 +1,24 @@
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: workload-01
+spec:
+  clusterNetwork:
+    pods:
+      cidrBlocks:
+        - 10.12.0.0/16
+    services:
+      cidrBlocks:
+        - 10.112.0.0/16
+    serviceDomain: cluster.local
+  topology:
+    classRef:
+      name: docker-base
+    version: v1.36.4
+    controlPlane:
+      replicas: 1
+    workers:
+      machineDeployments:
+        - class: default-worker
+          name: md-0
+          replicas: 1

@@ -1,0 +1,20 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: workload-01-stack
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 3m
+  prune: true
+  wait: true
+  sourceRef:
+    kind: OCIRepository
+    name: klu
+  path: ./clusters/local/stack/phase${KLU_PHASE}
+  postBuild:
+    substitute:
+      CLUSTER: workload-01
+    substituteFrom:
+      - kind: ConfigMap
+        name: klu-vars

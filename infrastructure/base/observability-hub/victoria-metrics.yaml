@@ -1,0 +1,85 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: shared-services-victoria-metrics
+spec:
+  interval: 10m
+  timeout: 10m
+  releaseName: vm
+  targetNamespace: observability
+  storageNamespace: observability
+  kubeConfig:
+    secretRef:
+      name: shared-services-kubeconfig
+  chartRef:
+    kind: OCIRepository
+    name: chart-victoria-metrics-single
+  install:
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: -1
+  values:
+    server:
+      fullnameOverride: victoria-metrics
+      retentionPeriod: 7d
+      extraArgs:
+        tls: true
+        tlsCertFile: /etc/klu/vm-tls/tls.crt
+        tlsKeyFile: /etc/klu/vm-tls/tls.key
+        httpAuth.username: klu
+        httpAuth.password: file:///etc/klu/vm-auth/password
+      extraVolumes:
+        - name: vm-tls
+          secret:
+            secretName: vm-tls
+        - name: vm-auth
+          secret:
+            secretName: vm-auth
+        - name: klu-ca
+          configMap:
+            name: klu-ca
+      extraVolumeMounts:
+        - name: vm-tls
+          mountPath: /etc/klu/vm-tls
+          readOnly: true
+        - name: vm-auth
+          mountPath: /etc/klu/vm-auth
+          readOnly: true
+        - name: klu-ca
+          mountPath: /etc/klu/ca
+          readOnly: true
+      persistentVolume:
+        enabled: true
+        size: 10Gi
+        storageClassName: local-path
+      resources:
+        requests:
+          cpu: 100m
+          memory: 512Mi
+        limits:
+          memory: 2Gi
+      service:
+        type: LoadBalancer
+        annotations:
+          lbipam.cilium.io/ips: "${VM_LB_IP}"
+      scrape:
+        enabled: true
+        config:
+          global:
+            scrape_interval: 30s
+          scrape_configs:
+            - job_name: vault
+              scheme: https
+              metrics_path: /v1/sys/metrics
+              params:
+                format:
+                  - prometheus
+              tls_config:
+                ca_file: /etc/klu/ca/lab-ca.crt
+              static_configs:
+                - targets:
+                    - ${VAULT_LB_IP}:8200
+                  labels:
+                    cluster: shared-services

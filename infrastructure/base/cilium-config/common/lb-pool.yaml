@@ -1,0 +1,7 @@
+apiVersion: cilium.io/v2
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: klu
+spec:
+  blocks:
+    - cidr: ${LB_POOL_CIDR}

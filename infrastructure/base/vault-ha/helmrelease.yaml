@@ -1,0 +1,113 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: shared-services-vault
+spec:
+  interval: 10m
+  timeout: 10m
+  releaseName: vault
+  targetNamespace: vault
+  storageNamespace: vault
+  kubeConfig:
+    secretRef:
+      name: shared-services-kubeconfig
+  chartRef:
+    kind: OCIRepository
+    name: chart-vault
+  install:
+    createNamespace: true
+    disableWait: true
+    remediation:
+      retries: -1
+  upgrade:
+    disableWait: true
+    remediation:
+      retries: -1
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Service
+              name: vault-active
+            patch: |
+              - op: add
+                path: /spec/type
+                value: LoadBalancer
+  values:
+    global:
+      tlsDisable: false
+    injector:
+      enabled: false
+    server:
+      extraEnvironmentVars:
+        VAULT_CACERT: /vault/userconfig/vault-tls/ca.crt
+      extraSecretEnvironmentVars:
+        - envName: VAULT_TOKEN
+          secretName: vault-transit-token
+          secretKey: token
+      volumes:
+        - name: vault-tls
+          secret:
+            secretName: vault-tls
+      volumeMounts:
+        - name: vault-tls
+          mountPath: /vault/userconfig/vault-tls
+          readOnly: true
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          memory: 512Mi
+      dataStorage:
+        enabled: true
+        size: 2Gi
+        storageClass: local-path
+      auditStorage:
+        enabled: false
+      service:
+        active:
+          annotations:
+            lbipam.cilium.io/ips: "${VAULT_LB_IP}"
+      ha:
+        enabled: true
+        replicas: 3
+        raft:
+          enabled: true
+          config: |
+            ui = true
+            listener "tcp" {
+              address = "0.0.0.0:8200"
+              cluster_address = "0.0.0.0:8201"
+              tls_cert_file = "/vault/userconfig/vault-tls/tls.crt"
+              tls_key_file = "/vault/userconfig/vault-tls/tls.key"
+              telemetry {
+                unauthenticated_metrics_access = "true"
+              }
+            }
+            storage "raft" {
+              path = "/vault/data"
+              retry_join {
+                leader_api_addr = "https://vault-0.vault-internal:8200"
+                leader_ca_cert_file = "/vault/userconfig/vault-tls/ca.crt"
+              }
+              retry_join {
+                leader_api_addr = "https://vault-1.vault-internal:8200"
+                leader_ca_cert_file = "/vault/userconfig/vault-tls/ca.crt"
+              }
+              retry_join {
+                leader_api_addr = "https://vault-2.vault-internal:8200"
+                leader_ca_cert_file = "/vault/userconfig/vault-tls/ca.crt"
+              }
+            }
+            seal "transit" {
+              address = "${TRANSIT_ADDR}"
+              key_name = "klu-autounseal"
+              mount_path = "transit/"
+              tls_ca_cert = "/vault/userconfig/vault-tls/ca.crt"
+            }
+            telemetry {
+              prometheus_retention_time = "24h"
+              disable_hostname = true
+            }
+            service_registration "kubernetes" {}

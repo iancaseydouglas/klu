@@ -1,0 +1,55 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: ${CLUSTER}-vmagent
+spec:
+  interval: 10m
+  timeout: 10m
+  releaseName: vmagent
+  targetNamespace: observability
+  storageNamespace: observability
+  kubeConfig:
+    secretRef:
+      name: ${CLUSTER}-kubeconfig
+  chartRef:
+    kind: OCIRepository
+    name: chart-victoria-metrics-agent
+  install:
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: -1
+  values:
+    fullnameOverride: vmagent
+    remoteWrite:
+      - url: https://${VM_LB_IP}:8428/api/v1/write
+    extraArgs:
+      remoteWrite.tlsCAFile: /etc/klu/ca/pki-root.crt
+      remoteWrite.basicAuth.username: klu
+      remoteWrite.basicAuth.passwordFile: /etc/klu/vm-auth/password
+    extraVolumes:
+      - name: vm-auth
+        secret:
+          secretName: vm-auth
+      - name: klu-ca
+        configMap:
+          name: klu-ca
+    extraVolumeMounts:
+      - name: vm-auth
+        mountPath: /etc/klu/vm-auth
+        readOnly: true
+      - name: klu-ca
+        mountPath: /etc/klu/ca
+        readOnly: true
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+    config:
+      global:
+        scrape_interval: 30s
+        external_labels:
+          cluster: ${CLUSTER}

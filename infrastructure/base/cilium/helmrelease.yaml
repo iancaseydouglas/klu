@@ -1,0 +1,50 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: ${CLUSTER}-cilium
+spec:
+  interval: 5m
+  timeout: 10m
+  releaseName: cilium
+  targetNamespace: kube-system
+  storageNamespace: kube-system
+  kubeConfig:
+    secretRef:
+      name: ${CLUSTER}-kubeconfig
+  chartRef:
+    kind: OCIRepository
+    name: chart-cilium
+  install:
+    disableWait: true
+    remediation:
+      retries: -1
+  upgrade:
+    disableWait: true
+    remediation:
+      retries: -1
+  valuesFrom:
+    - kind: ConfigMap
+      name: ${CLUSTER}-cilium-values-base
+      valuesKey: values.yaml
+    - kind: ConfigMap
+      name: ${CLUSTER}-cilium-values
+      valuesKey: values.yaml
+    - kind: Secret
+      name: klu-cilium-ca
+      valuesKey: values.yaml
+    - kind: ConfigMap
+      name: klu-vars-${CLUSTER}
+      valuesKey: CP_HOST
+      targetPath: k8sServiceHost
+    - kind: ConfigMap
+      name: klu-vars-${CLUSTER}
+      valuesKey: CP_PORT
+      targetPath: k8sServicePort
+    - kind: ConfigMap
+      name: ${CLUSTER}-cilium-values-mesh
+      valuesKey: values.yaml
+      optional: true
+    - kind: ConfigMap
+      name: ${CLUSTER}-cilium-values-hubble
+      valuesKey: values.yaml
+      optional: true

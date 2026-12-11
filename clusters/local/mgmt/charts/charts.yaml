@@ -1,0 +1,97 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: chart-cilium
+spec:
+  interval: 1h
+  url: oci://10.250.128.2:5000/klu/charts/cilium
+  ref:
+    tag: 1.20.5
+  insecure: true
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: chart-vault
+spec:
+  interval: 1h
+  url: oci://10.250.128.2:5000/klu/charts/vault
+  ref:
+    tag: 0.35.0
+  insecure: true
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: chart-cert-manager
+spec:
+  interval: 1h
+  url: oci://10.250.128.2:5000/klu/charts/cert-manager
+  ref:
+    tag: v1.21.3
+  insecure: true
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: chart-external-secrets
+spec:
+  interval: 1h
+  url: oci://10.250.128.2:5000/klu/charts/external-secrets
+  ref:
+    tag: 2.15.0
+  insecure: true
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: chart-victoria-metrics-single
+spec:
+  interval: 1h
+  url: oci://10.250.128.2:5000/klu/charts/victoria-metrics-single
+  ref:
+    tag: 0.53.0
+  insecure: true
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: chart-victoria-metrics-agent
+spec:
+  interval: 1h
+  url: oci://10.250.128.2:5000/klu/charts/victoria-metrics-agent
+  ref:
+    tag: 0.54.0
+  insecure: true
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: chart-grafana
+spec:
+  interval: 1h
+  url: oci://10.250.128.2:5000/klu/charts/grafana
+  ref:
+    tag: 15.0.0
+  insecure: true
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy

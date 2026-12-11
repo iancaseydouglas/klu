@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${CLUSTER}-cilium-values-hubble
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    hubble:
+      relay:
+        enabled: true
+        prometheus:
+          enabled: true
+      tls:
+        auto:
+          enabled: true
+          method: certmanager
+          certValidityDuration: 3
+          certManagerIssuerRef:
+            group: cert-manager.io
+            kind: ClusterIssuer
+            name: klu-vault-hubble

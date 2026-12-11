@@ -1,0 +1,189 @@
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: ClusterClass
+metadata:
+  name: docker-base
+spec:
+  controlPlane:
+    templateRef:
+      apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+      kind: KubeadmControlPlaneTemplate
+      name: docker-base-control-plane
+    machineInfrastructure:
+      templateRef:
+        apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+        kind: DevMachineTemplate
+        name: docker-base-control-plane
+  infrastructure:
+    templateRef:
+      apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+      kind: DevClusterTemplate
+      name: docker-base-cluster
+  workers:
+    machineDeployments:
+      - class: default-worker
+        bootstrap:
+          templateRef:
+            apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+            kind: KubeadmConfigTemplate
+            name: docker-base-worker
+        infrastructure:
+          templateRef:
+            apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+            kind: DevMachineTemplate
+            name: docker-base-worker
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+kind: DevClusterTemplate
+metadata:
+  name: docker-base-cluster
+spec:
+  template:
+    spec:
+      backend:
+        docker: {}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+kind: DevMachineTemplate
+metadata:
+  name: docker-base-control-plane
+spec:
+  template:
+    spec:
+      backend:
+        docker:
+          customImage: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+kind: DevMachineTemplate
+metadata:
+  name: docker-base-worker
+spec:
+  template:
+    spec:
+      backend:
+        docker:
+          customImage: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+kind: KubeadmControlPlaneTemplate
+metadata:
+  name: docker-base-control-plane
+spec:
+  template:
+    spec:
+      kubeadmConfigSpec:
+        clusterConfiguration:
+          apiServer:
+            certSANs: [localhost, 127.0.0.1]
+            extraArgs:
+              - name: admission-control-config-file
+                value: /etc/kubernetes/kube-apiserver-admission-pss.yaml
+            extraVolumes:
+              - name: admission-pss
+                hostPath: /etc/kubernetes/kube-apiserver-admission-pss.yaml
+                mountPath: /etc/kubernetes/kube-apiserver-admission-pss.yaml
+                readOnly: true
+                pathType: File
+        initConfiguration:
+          skipPhases:
+            - addon/kube-proxy
+          nodeRegistration:
+            kubeletExtraArgs:
+              - name: eviction-hard
+                value: nodefs.available<0%,nodefs.inodesFree<0%,imagefs.available<0%
+        joinConfiguration:
+          nodeRegistration:
+            kubeletExtraArgs:
+              - name: eviction-hard
+                value: nodefs.available<0%,nodefs.inodesFree<0%,imagefs.available<0%
+        files:
+          - path: /etc/kubernetes/kube-apiserver-admission-pss.yaml
+            content: |
+              apiVersion: apiserver.config.k8s.io/v1
+              kind: AdmissionConfiguration
+              plugins:
+                - name: PodSecurity
+                  configuration:
+                    apiVersion: pod-security.admission.config.k8s.io/v1
+                    kind: PodSecurityConfiguration
+                    defaults:
+                      enforce: baseline
+                      enforce-version: latest
+                      audit: baseline
+                      audit-version: latest
+                      warn: baseline
+                      warn-version: latest
+                    exemptions:
+                      usernames: []
+                      runtimeClasses: []
+                      namespaces: [kube-system]
+          - path: /etc/containerd/certs.d/docker.io/hosts.toml
+            content: |
+              server = "https://registry-1.docker.io"
+
+              [host."http://10.250.128.2:5000/v2/docker.io"]
+                capabilities = ["pull", "resolve"]
+                override_path = true
+          - path: /etc/containerd/certs.d/ghcr.io/hosts.toml
+            content: |
+              server = "https://ghcr.io"
+
+              [host."http://10.250.128.2:5000/v2/ghcr.io"]
+                capabilities = ["pull", "resolve"]
+                override_path = true
+          - path: /etc/containerd/certs.d/quay.io/hosts.toml
+            content: |
+              server = "https://quay.io"
+
+              [host."http://10.250.128.2:5000/v2/quay.io"]
+                capabilities = ["pull", "resolve"]
+                override_path = true
+          - path: /etc/containerd/certs.d/registry.k8s.io/hosts.toml
+            content: |
+              server = "https://registry.k8s.io"
+
+              [host."http://10.250.128.2:5000/v2/registry.k8s.io"]
+                capabilities = ["pull", "resolve"]
+                override_path = true
+---
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+kind: KubeadmConfigTemplate
+metadata:
+  name: docker-base-worker
+spec:
+  template:
+    spec:
+      joinConfiguration:
+        nodeRegistration:
+          kubeletExtraArgs:
+            - name: eviction-hard
+              value: nodefs.available<0%,nodefs.inodesFree<0%,imagefs.available<0%
+      files:
+        - path: /etc/containerd/certs.d/docker.io/hosts.toml
+          content: |
+            server = "https://registry-1.docker.io"
+
+            [host."http://10.250.128.2:5000/v2/docker.io"]
+              capabilities = ["pull", "resolve"]
+              override_path = true
+        - path: /etc/containerd/certs.d/ghcr.io/hosts.toml
+          content: |
+            server = "https://ghcr.io"
+
+            [host."http://10.250.128.2:5000/v2/ghcr.io"]
+              capabilities = ["pull", "resolve"]
+              override_path = true
+        - path: /etc/containerd/certs.d/quay.io/hosts.toml
+          content: |
+            server = "https://quay.io"
+
+            [host."http://10.250.128.2:5000/v2/quay.io"]
+              capabilities = ["pull", "resolve"]
+              override_path = true
+        - path: /etc/containerd/certs.d/registry.k8s.io/hosts.toml
+          content: |
+            server = "https://registry.k8s.io"
+
+            [host."http://10.250.128.2:5000/v2/registry.k8s.io"]
+              capabilities = ["pull", "resolve"]
+              override_path = true

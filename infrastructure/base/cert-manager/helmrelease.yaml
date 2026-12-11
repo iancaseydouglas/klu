@@ -1,0 +1,32 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: ${CLUSTER}-cert-manager
+spec:
+  interval: 10m
+  timeout: 10m
+  releaseName: cert-manager
+  targetNamespace: cert-manager
+  storageNamespace: cert-manager
+  kubeConfig:
+    secretRef:
+      name: ${CLUSTER}-kubeconfig
+  chartRef:
+    kind: OCIRepository
+    name: chart-cert-manager
+  install:
+    createNamespace: true
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: -1
+  values:
+    crds:
+      enabled: true
+    prometheus:
+      enabled: true
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi

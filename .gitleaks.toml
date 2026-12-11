@@ -1,0 +1,11 @@
+title = "klu"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "documented test fixtures only"
+paths = [
+  '''^tests/fixtures/''',
+  '''^tests/bats/fixtures/''',
+]

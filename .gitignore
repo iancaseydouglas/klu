@@ -1,0 +1,6 @@
+.secrets/
+.state/
+.bin/
+.cache/
+tests/.cache/
+.host-sysctl.tmp

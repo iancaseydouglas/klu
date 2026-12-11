@@ -1,0 +1,16 @@
+busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+docker.io/grafana/grafana:13.4.0-distroless
+docker.io/rancher/local-path-provisioner:v0.0.38
+ghcr.io/external-secrets/external-secrets:v2.15.0
+hashicorp/vault:2.2.2
+quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+quay.io/cilium/clustermesh-apiserver:v1.20.5@sha256:2c56909601bee74abaa5398916f6be6d6f7b9a0f8472a37d1a7a9853d3f1cc69
+quay.io/cilium/hubble-relay:v1.20.5@sha256:d0b3f5b944adc4a79f82ac51bcdc2d723b734c2c97872d8551626ad48b3c5538
+quay.io/cilium/operator-generic:v1.20.5@sha256:c6e7de6665aa9701db86c4fe46828a75a0d167afe084a9ffb5bce34b2c4fa8c4
+quay.io/jetstack/cert-manager-cainjector:v1.21.3
+quay.io/jetstack/cert-manager-controller:v1.21.3
+quay.io/jetstack/cert-manager-startupapicheck:v1.21.3
+quay.io/jetstack/cert-manager-webhook:v1.21.3
+victoriametrics/victoria-metrics:v1.158.0
+victoriametrics/vmagent:v1.158.0

@@ -1,0 +1,11 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: klu
+  namespace: fleet
+spec:
+  interval: 1m
+  url: oci://10.250.128.2:5000/klu/fleet
+  ref:
+    tag: dev
+  insecure: true

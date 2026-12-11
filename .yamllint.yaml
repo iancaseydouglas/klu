@@ -1,0 +1,18 @@
+---
+extends: default
+ignore: |
+  .bin/
+  .cache/
+  .secrets/
+  .state/
+  tests/.cache/
+  infrastructure/base/local-path-provisioner/upstream/
+rules:
+  line-length:
+    max: 200
+  document-start: disable
+  comments:
+    min-spaces-from-content: 1
+  comments-indentation: disable
+  truthy:
+    check-keys: false

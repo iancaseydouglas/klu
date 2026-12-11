@@ -1,0 +1,42 @@
+kubeProxyReplacement: true
+ipam:
+  mode: kubernetes
+routingMode: tunnel
+tunnelProtocol: vxlan
+devices: eth0
+bgpControlPlane:
+  enabled: true
+l2announcements:
+  enabled: ${L2_ENABLED}
+k8sClientRateLimit:
+  qps: 20
+  burst: 40
+envoy:
+  enabled: false
+operator:
+  replicas: 1
+  prometheus:
+    enabled: true
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+resources:
+  requests:
+    cpu: 100m
+    memory: 300Mi
+prometheus:
+  enabled: true
+hubble:
+  enabled: true
+  metrics:
+    enabled:
+      - dns
+      - drop
+      - tcp
+      - flow
+      - icmp
+  relay:
+    enabled: false
+  ui:
+    enabled: false
